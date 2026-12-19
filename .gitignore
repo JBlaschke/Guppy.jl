@@ -1,0 +1,7 @@
+Manifest.toml
+dev/reference/
+*.hugr
+*.sexp
+.DS_Store
+*.cov
+*.mem
