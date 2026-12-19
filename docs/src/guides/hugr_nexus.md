@@ -24,11 +24,15 @@ scoping, port types, linear ownership, and CFG connectivity (throwing
 
 Serialize or inspect a package using:
 
-- [`to_sexp`](@ref): only the `hugr-model` S-expression body (debugging).
-- [`to_str`](@ref): full ASCII envelope string.
-- [`to_bytes`](@ref): raw `Vector{UInt8}` envelope bytes.
+- [`to_sexp`](@ref) / [`from_sexp`](@ref): `hugr-model` S-expression body
+  (debugging & round-tripping).
+- [`to_str`](@ref) / [`from_str`](@ref): full ASCII envelope string.
+- [`to_bytes`](@ref) / [`from_bytes`](@ref): raw `Vector{UInt8}` envelope bytes.
 - [`to_base64`](@ref): Base64-encoded envelope string.
-- [`write_hugr`](@ref) / [`read_hugr_header`](@ref): file I/O and header check.
+- [`write_hugr`](@ref) / [`read_hugr`](@ref) / [`read_hugr_header`](@ref):
+  file I/O, deserialization, and header inspection.
+- [`optimize`](@ref) / [`to_helios`](@ref): pure-Julia peephole optimization
+  and Quantinuum Helios native lowering passes.
 
 ```@example hugr_ser
 using Guppy

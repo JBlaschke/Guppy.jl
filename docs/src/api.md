@@ -27,9 +27,11 @@ GuppyFunction
 
 ```@docs
 Qubit
+QubitSlot
 Owned
 Measurement
 Angle
+SymbolicAngle
 halfturns
 radians
 GuppyCompileError
@@ -37,28 +39,38 @@ GuppyOwnershipError
 HUGRValidationError
 ```
 
-## HUGR IR & Serialization
+## HUGR IR, Serialization & Passes
 
 ```@docs
 HUGRPackage
 HUGRModule
 validate
+optimize
+to_helios
 to_str
 to_bytes
 to_base64
 to_sexp
+from_str
+from_bytes
+from_sexp
 write_hugr
+read_hugr
 read_hugr_header
 nexus_upload_payload
 ```
 
-## Unitary & Pauli Decompositions
+## Unitary, Pauli & MPS Decompositions
 
 ```@docs
 zyz_decompose
 kak_decompose
 kak_to_circuit_gates
+kak_to_helios_gates
 pauli_exp_gates
+embed_isometry
+two_level_unitary_gates
+mps_to_hugr
 ```
 
 ## Programmatic `CircuitBuilder` API
@@ -76,28 +88,52 @@ s!
 sdg!
 t!
 tdg!
+v!
+vdg!
 rx!
 ry!
 rz!
+u3!
 cx!
 cy!
 cz!
+crz!
+toffoli!
+ccx!
+swap!
+rxx!
+ryy!
+rzz!
 phased_x!
 zz_phase!
+zz_max!
+helios_rz!
+global_phase!
 pauli_exp!
 unitary1q!
 unitary2q!
 measure!
+lazy_measure!
+read_measurement!
+project_z!
+measure_and_reset!
 discard!
 reset!
 result!
 ```
 
-## Pure-Julia HUGR Simulator
+## Noise Models, Simulators & Analytics
 
 ```@docs
+NoiseModel
+HeliosNoiseModel
 SimulationResult
 simulate
+statevector
+expectation
+parameter_shift_gradient
+is_clifford
+simulate_stabilizer
 counts
 bitstring_counts
 z_expectation

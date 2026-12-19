@@ -45,12 +45,19 @@ end
 Angle(x::Real) = Angle(Float64(x))
 
 """
-    angle(halfturns::Real) -> Angle
+    SymbolicAngle(name::AbstractString)
 
-Construct an `Angle` measured in half-turns (`angle(1.0)` is `π` radians,
-`angle(0.5)` is `π/2` radians).
+Named symbolic rotation angle lowered to `tket.quantum.symbolic_angle`. Pass
+values for symbolic parameters via `params = Dict(name => radians)` when
+calling [`simulate`](@ref), [`statevector`](@ref), [`expectation`](@ref), or
+[`simulate_stabilizer`](@ref).
 """
-guppy_angle(x::Real) = Angle(Float64(x))
+struct SymbolicAngle
+    name::String
+end
+SymbolicAngle(name::AbstractString) = SymbolicAngle(String(name))
+
+Base.show(io::IO, s::SymbolicAngle) = print(io, "SymbolicAngle(", repr(s.name), ")")
 
 """
     halfturns(a::Angle) -> Float64
@@ -163,6 +170,14 @@ function Base.show(io::IO, f::GuppyFunction)
     print(io, "@guppy function $(f.name)($ps)")
 end
 
+function (gf::GuppyFunction)(args...)
+    throw(GuppyCompileError(
+        "Cannot call `@guppy` function `$(gf.name)` directly; " *
+        "use `compile($(gf.name), ...)` or `simulate($(gf.name), ...)`",
+        gf.line
+    ))
+end
+
 # ---------------------------------------------------------------------------
 # Internal Compiler Staged Values
 # ---------------------------------------------------------------------------
@@ -185,7 +200,11 @@ struct WireVal <: GValue
 end
 
 """
+    QubitSlot
+
 Linearly owned qubit handle backed by a slot ID in the compiler's slot table.
+Returned by [`alloc_qubit!`](@ref) and [`alloc_qubits!`](@ref) and accepted by
+[`CircuitBuilder`](@ref) gate and lifecycle operations.
 """
 struct QubitSlot <: GValue
     slot::Int

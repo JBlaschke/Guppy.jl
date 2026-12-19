@@ -29,6 +29,47 @@ round(z_expectation(res, "zz"); digits = 3)
 For a complete pure-Julia Transverse-Field Ising Model VQE gradient-descent
 loop, see `examples/02_vqe_ising.jl` in the repository.
 
+## Shot-Free Analytics, Symbolic Parameters & Gradients
+
+For rapid hybrid prototyping without sampling noise or recompilation, use
+[`SymbolicAngle`](@ref) together with [`statevector`](@ref),
+[`expectation`](@ref), and [`parameter_shift_gradient`](@ref):
+
+```@example vqe_analytics
+using Guppy
+
+@guppy function sym_ansatz()
+    qs = qubits(2)
+    ry(qs[1], symbolic_angle("t1"))
+    ry(qs[2], symbolic_angle("t2"))
+    cx(qs[1], qs[2])
+    result("bits", measure(qs))
+end
+
+pkg = compile(sym_ansatz)
+H = [-1.0 => "ZZ", -0.7 => "XI", -0.7 => "IX"]
+θ = [0.3, 0.5]
+E = expectation(pkg, H; params = Dict("t1" => θ[1], "t2" => θ[2]))
+g = parameter_shift_gradient(pkg, ["t1", "t2"], θ, H)
+(energy = round(E; digits = 4), grad = round.(g; digits = 4))
+```
+
+## Optimization, Helios Lowering, Noise & Stabilizer Simulation
+
+- [`optimize`](@ref) cancels adjacent inverse gates, merges adjacent constant
+  rotations, and eliminates dead constant loads.
+- [`to_helios`](@ref) lowers `tket.quantum` programs directly to
+  `tket.qsystem.helios` (`PhasedX`, `Rz`, `ZZPhase`, `Reset`, `QFree`,
+  `LazyMeasure`).
+- [`mps_to_hugr`](@ref) compiles open-boundary MPS tensor lists of arbitrary
+  bond dimension `χ` via [`embed_isometry`](@ref) and
+  [`two_level_unitary_gates`](@ref) (or [`kak_to_helios_gates`](@ref) with
+  `helios = true`).
+- [`HeliosNoiseModel`](@ref) / [`NoiseModel`](@ref) adds depolarizing,
+  dephasing, readout, reset, and leakage noise to [`simulate`](@ref).
+- [`simulate_stabilizer`](@ref) runs Clifford circuits (checked by
+  [`is_clifford`](@ref)) using an `O(n²)` Aaronson–Gottesman CHP tableau.
+
 ## Unitary Synthesis & MPS State Preparation
 
 Arbitrary 2×2 and 4×4 unitary matrices can be decomposed directly into native

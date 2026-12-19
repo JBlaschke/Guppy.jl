@@ -111,7 +111,9 @@ end
 function HUGRPackage(
             mod::HUGRModule;
             generator_name::String    = "Guppy.jl",
-            generator_version::String = "0.1.0"
+            generator_version::String = let v = pkgversion(@__MODULE__)
+                v === nothing ? "0.1.0" : string(v)
+            end
         )
     return HUGRPackage(mod, generator_name, generator_version)
 end
@@ -378,6 +380,40 @@ function Base.showerror(io::IO, e::HUGRValidationError)
     print(io, "HUGRValidationError: ", e.msg)
 end
 
+const _HUGR_SYM_RE = r"^[A-Za-z_][A-Za-z0-9_.-]*$"
+
+function max_wire_id(pkg::HUGRPackage)::Int
+    m = 0
+    for f in pkg.mod.functions
+        m = max(m, _max_wire_id_dfg(f.body))
+    end
+    return m
+end
+
+function _max_wire_id_dfg(dfg::DFGRegion)::Int
+    m = 0
+    for w in dfg.inputs
+        m = max(m, w.id)
+    end
+    for node in dfg.nodes
+        if node isa ExtOpNode || node isa CallNode
+            for w in node.outputs
+                m = max(m, w.id)
+            end
+        elseif node isa LoadConstNode
+            m = max(m, node.output.id)
+        elseif node isa CFGNode
+            for w in node.outputs
+                m = max(m, w.id)
+            end
+            for b in node.blocks
+                m = max(m, _max_wire_id_dfg(b.dfg))
+            end
+        end
+    end
+    return m
+end
+
 """
     validate(pkg::HUGRPackage) -> Bool
 
@@ -391,14 +427,38 @@ function validate(pkg::HUGRPackage)
     funcs = Dict{String,FuncDefn}()
     ep_count = 0
     for f in pkg.mod.functions
+        if !occursin(_HUGR_SYM_RE, f.sym)
+            throw(HUGRValidationError(
+                "Invalid HUGR function symbol $(repr(f.sym)); " *
+                "expected ASCII identifier matching $_HUGR_SYM_RE"
+            ))
+        end
         if haskey(funcs, f.sym)
             throw(HUGRValidationError(
                 "Duplicate function symbol $(repr(f.sym))"
             ))
         end
+        if f.in_types != f.body.in_types
+            throw(HUGRValidationError(
+                "Function $(f.sym) in_types $(f.in_types) != " *
+                "body in_types $(f.body.in_types)"
+            ))
+        end
+        if f.out_types != f.body.out_types
+            throw(HUGRValidationError(
+                "Function $(f.sym) out_types $(f.out_types) != " *
+                "body out_types $(f.body.out_types)"
+            ))
+        end
         funcs[f.sym] = f
         if f.entrypoint
             ep_count += 1
+            if !isempty(f.in_types)
+                throw(HUGRValidationError(
+                    "Entrypoint function $(f.sym) must take no inputs, " *
+                    "got $(f.in_types)"
+                ))
+            end
         end
     end
     if ep_count != 1
@@ -442,6 +502,11 @@ function _validate_dfg(
 
     for (idx, node) in enumerate(dfg.nodes)
         if node isa ExtOpNode
+            if !haskey(ALL_EXTENSION_VERSIONS, node.extension)
+                throw(HUGRValidationError(
+                    "$ctx: unknown extension $(repr(node.extension))"
+                ))
+            end
             op_ctx = "$ctx op $(node.extension).$(node.name)"
             _validate_inputs(node.inputs, node.in_types, defined, uses, op_ctx)
             _register_outputs(
@@ -511,6 +576,48 @@ function _validate_dfg(
                 ))
             end
         end
+    end
+
+    _validate_order_edges(dfg, ctx)
+end
+
+function _validate_order_edges(dfg::DFGRegion, ctx::String)
+    isempty(dfg.order_edges) && return
+    keys_set = Set{Int}()
+    dfg.input_order_key !== nothing && push!(keys_set, dfg.input_order_key)
+    dfg.output_order_key !== nothing && push!(keys_set, dfg.output_order_key)
+    for node in dfg.nodes
+        node.order_key !== nothing && push!(keys_set, node.order_key)
+    end
+    adj = Dict{Int,Vector{Int}}()
+    indeg = Dict{Int,Int}(k => 0 for k in keys_set)
+    for (src, dst) in dfg.order_edges
+        if !(src in keys_set)
+            throw(HUGRValidationError(
+                "$ctx: order edge references unknown source key $src"
+            ))
+        end
+        if !(dst in keys_set)
+            throw(HUGRValidationError(
+                "$ctx: order edge references unknown target key $dst"
+            ))
+        end
+        push!(get!(adj, src, Int[]), dst)
+        indeg[dst] += 1
+    end
+    # Kahn's topological sort check for acyclicity
+    queue = Int[k for (k, d) in indeg if d == 0]
+    visited = 0
+    while !isempty(queue)
+        u = pop!(queue)
+        visited += 1
+        for v in get(adj, u, Int[])
+            indeg[v] -= 1
+            indeg[v] == 0 && push!(queue, v)
+        end
+    end
+    if visited != length(keys_set)
+        throw(HUGRValidationError("$ctx: order_edges contain a cycle"))
     end
 end
 

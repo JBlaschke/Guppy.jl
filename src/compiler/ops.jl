@@ -126,7 +126,60 @@ function op_radians_to_rotation!(b::DFGBuilder, rad_wire::Wire)::Wire
     return op_from_halfturns!(b, ht_w)
 end
 
+function op_symbolic_angle!(b::DFGBuilder, name::String)::Wire
+    return emit_ext!(
+        b, "tket.quantum", "symbolic_angle", Wire[],
+        HUGRType[HUGRRotation()];
+        args = TypeArg[StringArg(name)], ordered = false
+    )[1]
+end
+
+function op_global_phase!(b::DFGBuilder, rot::Wire)
+    emit_ext!(
+        b, "tket.global_phase", "global_phase", Wire[rot], HUGRType[];
+        ordered = false
+    )
+    return nothing
+end
+
 # --- Quantinuum Helios native ops (tket.qsystem.helios v0.6.0) ---
+
+function op_helios_qfree!(b::DFGBuilder, q::Wire)
+    emit_ext!(
+        b, "tket.qsystem.helios", "QFree", Wire[q], HUGRType[]; ordered = true
+    )
+    return nothing
+end
+
+function op_helios_reset!(b::DFGBuilder, q::Wire)::Wire
+    return emit_ext!(
+        b, "tket.qsystem.helios", "Reset", Wire[q], HUGRType[HUGRQubit()];
+        ordered = false
+    )[1]
+end
+
+function op_helios_lazy_measure!(b::DFGBuilder, q::Wire)::Wire
+    fut_ty = HUGRFuture(HUGRBool)
+    return emit_ext!(
+        b, "tket.qsystem.helios", "LazyMeasure", Wire[q], HUGRType[fut_ty];
+        ordered = true
+    )[1]
+end
+
+function op_helios_future_to_measurement!(b::DFGBuilder, fut::Wire)::Wire
+    return emit_ext!(
+        b, "tket.qsystem.helios", "FutureToMeasurement", Wire[fut],
+        HUGRType[HUGRMeasurement()]; ordered = false
+    )[1]
+end
+
+function op_future_read!(b::DFGBuilder, fut::Wire)::Wire
+    elem_ty = (fut.ty::HUGRFuture).elem
+    return emit_ext!(
+        b, "tket.futures", "Read", Wire[fut], HUGRType[elem_ty];
+        args = TypeArg[TypeTypeArg(elem_ty)], ordered = false
+    )[1]
+end
 
 function op_helios_phased_x!(
             b::DFGBuilder, q::Wire, θ_rad::Wire, ϕ_rad::Wire

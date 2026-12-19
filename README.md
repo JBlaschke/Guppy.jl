@@ -12,17 +12,18 @@ Designed for **hybrid quantum–HPC workflows** (VQE, QAOA, MPS state preparatio
 
 ## Features
 
-- **Zero-Python Pure-Julia HUGR Compiler**: Emits official HUGR S-expression envelopes (`HUGRiHJv)@`) with only the referenced `tket.*` extensions bundled (`tket.quantum`, `tket.rotation`, `tket.measurement`, `tket.result`, `tket.qsystem.helios`, `tket.futures`).
+- **Zero-Python Pure-Julia HUGR Compiler & Deserializer**: Emits and parses official HUGR S-expression envelopes (`HUGRiHJv)@`, `read_hugr` / `from_bytes` / `from_str` / `from_sexp`) with only the referenced `tket.*` extensions bundled (`tket.quantum`, `tket.rotation`, `tket.measurement`, `tket.result`, `tket.qsystem.helios`, `tket.futures`, `tket.global_phase`).
 - **Compile-Time Linear Ownership Checking**: Enforces quantum linearity (no-cloning, no use-after-move/measure/discard, no leaked qubits, consistent ownership across `if`/`else` branches and `while` loops, borrowed vs. `Owned{Qubit}` subroutine parameters).
-- **Real Quantum-Classical Control Flow (`CFG`)**: Mid-circuit measurements driving runtime `if`/`elseif`/`else`, `while` (e.g., Repeat-Until-Success with dynamic ancilla reuse), `for`, `&&`, `||`, classical `Int64`/`Float64`/`Bool` arithmetic, and recursive `@guppy` subroutines (`FuncDefn` + `core.call`).
+- **Real Quantum-Classical Control Flow (`CFG`)**: Mid-circuit measurements driving runtime `if`/`elseif`/`else`, `while` (e.g., Repeat-Until-Success with dynamic ancilla reuse), `for` (including negative/runtime steps), early `return`, `&&`, `||`, classical `Int64`/`Float64`/`Bool` arithmetic, and recursive `@guppy` subroutines (`FuncDefn` + `core.call`).
 - **Sturm.jl-Inspired Natural Julia Syntax**: `QBool(false|true|p)`, reversible XOR (`target ⊻= control`, `false ⊻ b`), conjugate-basis views (`dual(q)`, `Bool(dual(q))`, `not!(dual(q))`), and short-circuit conditional ops (`m && not!(c)`).
-- **Mathematical Primitives for VQE & MPS**:
-  - Host-parameterized specialization (`compile(ansatz, θ, U_tensors...)`) in microseconds — no Python FFI in your HPC optimization loop.
+- **Mathematical Primitives for VQE, QAOA & MPS**:
+  - Host-parameterized specialization (`compile(ansatz, θ, U_tensors...)`) and reusable `SymbolicAngle` templates (`symbolic_angle("θ")`).
   - Multi-qubit Pauli exponentials `pauli_exp(qs, "XZY", θ)`.
-  - Exact single-qubit ZYZ (`unitary1q!`) and two-qubit Cartan/KAK (`unitary2q!`, ≤ 3 CNOTs) decompositions from arbitrary Julia `Matrix{ComplexF64}` tensors for MPS circuit compilation.
-- **Quantinuum Helios Native Gates**: `phased_x`, `zz_phase`, `zz_max`, `helios_rz`, `measure_and_reset`.
-- **Built-in Pure-Julia HUGR Statevector Simulator**: `simulate(pkg; shots=1000)` executes the compiled HUGR IR directly with dynamic qubit allocation/deallocation.
-- **Programmatic `CircuitBuilder` API**: `build_hugr(...)` for library authors building custom DSL or compiler backends targeting HUGR.
+  - Exact single-qubit ZYZ (`unitary1q!`), optimal 0/1/2/3-CNOT Cartan/KAK (`unitary2q!`, `kak_to_helios_gates`), and arbitrary bond-dimension MPS compilation (`embed_isometry`, `two_level_unitary_gates`, `mps_to_hugr`).
+  - Shot-free exact `statevector(pkg)`, `O(2^n)` `expectation(pkg, H)`, and analytical `parameter_shift_gradient`.
+- **Optimization & Quantinuum Helios Native Gates**: `optimize(pkg)` peephole pass, `to_helios(pkg)` lowering pass, `phased_x`, `zz_phase`, `zz_max`, `helios_rz`, `global_phase`, `measure_and_reset`.
+- **Fast Pure-Julia Simulators & Noise Models**: Prefix-cached `simulate(pkg; shots=1000, params=..., noise=HeliosNoiseModel())` with direct CDF sampling, plus an `O(n²)` Aaronson–Gottesman CHP stabilizer backend (`is_clifford`, `simulate_stabilizer`).
+- **Programmatic `CircuitBuilder` API**: `build_hugr(...)` with full gate/measurement parity for library authors building custom DSL or compiler backends targeting HUGR.
 
 ---
 

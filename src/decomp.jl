@@ -262,8 +262,9 @@ end
     kak_to_circuit_gates(U::AbstractMatrix; tol = 1e-10) -> Vector{Tuple}
 
 Compile an arbitrary 4×4 two-qubit unitary matrix `U` into a sequence of native
-gates (`:rx`, `:ry`, `:rz`, `:cx`, `:s`, `:sdg`, `:h`) acting on local qubit
-indices `1` (MSB) and `2` (LSB), using at most 3 CNOTs (Vatan & Williams 2004).
+gates (`:rx`, `:ry`, `:rz`, `:cx`) acting on local qubit indices `1` (MSB) and
+`2` (LSB), using the optimal number of CNOTs (0, 1, 2, or 3; Vatan & Williams
+2004).
 """
 function kak_to_circuit_gates(U::AbstractMatrix; tol::Real = 1e-10)
     k = kak_decompose(U; tol)
@@ -277,11 +278,11 @@ function kak_to_circuit_gates(U::AbstractMatrix; tol::Real = 1e-10)
         abs(mod2pi(e.γ + π) - π) > tol && push!(gates, (:rz, idx, e.γ))
     end
 
-    # Check if purely local (0 CNOTs)
-    if abs(sin(2 * k.tx)) < tol &&
-            abs(sin(2 * k.ty)) < tol &&
-            abs(sin(2 * k.tz)) < tol
-        # exp(i*(tx XX + ty YY + tz ZZ)) is a product of local Paulis
+    is_pi_half_mult(t) = abs(sin(2 * t)) < tol
+    is_half_odd(t)     = abs(cos(2 * t)) < tol
+
+    # 0-CNOT case: purely local (all three angles are multiples of π/2)
+    if is_pi_half_mult(k.tx) && is_pi_half_mult(k.ty) && is_pi_half_mult(k.tz)
         canon = exp(im * (
             k.tx * kron(_PAULI_X, _PAULI_X) +
             k.ty * kron(_PAULI_Y, _PAULI_Y) +
@@ -294,23 +295,96 @@ function kak_to_circuit_gates(U::AbstractMatrix; tol::Real = 1e-10)
         return gates
     end
 
-    # Check if 2 CNOTs suffice when ty ≡ 0 (mod π):
-    #   exp(i*(tx XX + tz ZZ)) = CX12 * (Rx(-2*tx) ⊗ Rz(-2*tz)) * CX12
+    # 1-CNOT case: two axes are multiples of π/2 and the third is ±π/4 (mod π/2)
+    axes_info = (
+        (:x, k.tx, _PAULI_X),
+        (:y, k.ty, _PAULI_Y),
+        (:z, k.tz, _PAULI_Z)
+    )
+    half_odd_axes = filter(a -> is_half_odd(a[2]), axes_info)
+    mult_axes     = filter(a -> is_pi_half_mult(a[2]), axes_info)
+    if length(half_odd_axes) == 1 && length(mult_axes) == 2
+        ax_name, t_a, _ = half_odd_axes[1]
+        # Factor out the local Pauli term from the two mult-of-π/2 axes
+        p_loc = Matrix{ComplexF64}(I, 4, 4)
+        for (_, t_o, P_o) in mult_axes
+            p_loc = exp(im * t_o * kron(P_o, P_o)) * p_loc
+        end
+        # Split t_a = k_int * (π/2) + s * (π/4), with s ∈ {+1, -1}
+        t_mod = mod2pi(t_a + π) - π
+        k_int = round(Int, (t_mod - π / 4) / (π / 2))
+        rem_a = t_mod - k_int * (π / 2)
+        s = rem_a >= 0 ? 1.0 : -1.0
+        _, _, P_a = half_odd_axes[1]
+        if k_int != 0
+            p_loc = exp(im * (k_int * π / 2) * kron(P_a, P_a)) * p_loc
+        end
+        P1, P2 = _factor_su2_kron(p_loc / (det(p_loc))^(1 / 4))
+        A1_p = k.A1 * P1
+        A2_p = k.A2 * P2
+
+        # exp(i s (π/4) Z⊗X) ∝ (Rz(-s π/2) ⊗ Rx(-s π/2)) * CX(1→2)
+        I2 = Matrix{ComplexF64}(I, 2, 2)
+        H2 = (1 / sqrt(2)) * ComplexF64[1 1; 1 -1]
+        L1 = _rz_mat(-s * π / 2)
+        L2 = _rx_mat(-s * π / 2)
+        if ax_name == :z
+            U1_l, U2_l = I2, H2
+            U1_r, U2_r = I2, H2
+        elseif ax_name == :x
+            U1_l, U2_l = H2, I2
+            U1_r, U2_r = H2, I2
+        else # :y (Rx(-π/2) Z Rx(π/2) = Y)
+            U1_l, U2_l = _rx_mat(-π / 2), _rx_mat(-π / 2) * H2
+            U1_r, U2_r = _rx_mat(π / 2), H2 * _rx_mat(π / 2)
+        end
+        push_1q!(1, U1_r * k.B1)
+        push_1q!(2, U2_r * k.B2)
+        push!(gates, (:cx, 1, 2))
+        push_1q!(1, A1_p * U1_l * L1)
+        push_1q!(2, A2_p * U2_l * L2)
+        return gates
+    end
+
+    # 2-CNOT cases (axis-symmetric): any one of tx, ty, tz ≡ 0 (mod π).
+    # Canonical: exp(i*(a XX + b ZZ)) = CX12 * (Rx(-2a) ⊗ Rz(-2b)) * CX12
+    S_mat   = ComplexF64[1 0; 0 im]
+    SDG_mat = ComplexF64[1 0; 0 -im]
+    function emit_2cx!(A1, A2, B1, B2, a, b)
+        push_1q!(1, B1)
+        push_1q!(2, B2)
+        push!(gates, (:cx, 1, 2))
+        if abs(mod2pi(-2 * a + π) - π) > tol
+            push!(gates, (:rx, 1, -2 * a))
+        end
+        if abs(mod2pi(-2 * b + π) - π) > tol
+            push!(gates, (:rz, 2, -2 * b))
+        end
+        push!(gates, (:cx, 1, 2))
+        push_1q!(1, A1)
+        push_1q!(2, A2)
+    end
     if abs(sin(k.ty)) < tol
-        # If cos(k.ty) == -1 (ty ≡ π), exp(i π YY) = -I (global phase),
-        # so 2 CNOTs still suffice.
-        push_1q!(1, k.B1)
-        push_1q!(2, k.B2)
-        push!(gates, (:cx, 1, 2))
-        if abs(mod2pi(-2 * k.tx + π) - π) > tol
-            push!(gates, (:rx, 1, -2 * k.tx))
-        end
-        if abs(mod2pi(-2 * k.tz + π) - π) > tol
-            push!(gates, (:rz, 2, -2 * k.tz))
-        end
-        push!(gates, (:cx, 1, 2))
-        push_1q!(1, k.A1)
-        push_1q!(2, k.A2)
+        emit_2cx!(k.A1, k.A2, k.B1, k.B2, k.tx, k.tz)
+        return gates
+    elseif abs(sin(k.tx)) < tol
+        # (S⊗S) exp(i(ty XX + tz ZZ)) (S†⊗S†) = exp(i(ty YY + tz ZZ))
+        emit_2cx!(
+            k.A1 * S_mat, k.A2 * S_mat,
+            SDG_mat * k.B1, SDG_mat * k.B2,
+            k.ty, k.tz
+        )
+        return gates
+    elseif abs(sin(k.tz)) < tol
+        # (Rx(π/2)⊗Rx(π/2)) exp(i(tx XX + ty ZZ)) (Rx(-π/2)⊗Rx(-π/2))
+        # = exp(i(tx XX + ty YY))
+        R_p = _rx_mat(π / 2)
+        R_m = _rx_mat(-π / 2)
+        emit_2cx!(
+            k.A1 * R_p, k.A2 * R_p,
+            R_m * k.B1, R_m * k.B2,
+            k.tx, k.ty
+        )
         return gates
     end
 
@@ -338,6 +412,77 @@ function kak_to_circuit_gates(U::AbstractMatrix; tol::Real = 1e-10)
     push!(gates, (:cx, 2, 1))
     push_1q!(1, A1_eff)
     push_1q!(2, A2_eff)
+    return gates
+end
+
+"""
+    kak_to_helios_gates(U::AbstractMatrix; tol = 1e-10) -> Vector{Tuple}
+
+Compile an arbitrary 4×4 two-qubit unitary matrix `U` directly into Quantinuum
+Helios native gates (`:phased_x`, `:helios_rz`, `:zz_phase`) acting on local
+qubit indices `1` (MSB) and `2` (LSB), using at most 3 `ZZPhase` gates (0 for
+local, 1 for single-axis, 2 for two-axis, 3 for general `SU(4)`).
+"""
+function kak_to_helios_gates(U::AbstractMatrix; tol::Real = 1e-10)
+    k = kak_decompose(U; tol)
+    gates = Tuple[]
+
+    # Decompose M ∈ U(2) as Rz(γ + δ) * PhasedX(β, π/2 - δ)
+    function push_helios_1q!(idx::Int, M::Matrix{ComplexF64})
+        e = zyz_decompose(M)
+        β_mod = mod2pi(e.β + π) - π
+        z_mod = mod2pi(e.γ + e.δ + π) - π
+        if abs(β_mod) > tol
+            push!(gates, (:phased_x, idx, e.β, π / 2 - e.δ))
+        end
+        if abs(z_mod) > tol
+            push!(gates, (:helios_rz, idx, z_mod))
+        end
+    end
+
+    active_axes = Tuple{Symbol,Float64}[]
+    for (ax, t) in ((:z, k.tz), (:x, k.tx), (:y, k.ty))
+        ang = mod2pi(-2 * t + π) - π
+        if abs(ang) > tol
+            push!(active_axes, (ax, ang))
+        end
+    end
+
+    # Purely local: 0 ZZPhase gates
+    if isempty(active_axes)
+        W = kron(k.A1, k.A2) * kron(k.B1, k.B2)
+        L1, L2 = _factor_su2_kron(W / (det(W))^(1 / 4))
+        push_helios_1q!(1, L1)
+        push_helios_1q!(2, L2)
+        return gates
+    end
+
+    # Basis map U_ax such that U_ax' * ZZ * U_ax = σ_ax ⊗ σ_ax
+    # exp(i t σ_ax⊗σ_ax) = U_ax' * ZZPhase(-2t) * U_ax
+    H2 = (1 / sqrt(2)) * ComplexF64[1 1; 1 -1]
+    basis_to_z(ax) = ax == :z ? Matrix{ComplexF64}(I, 2, 2) :
+                     ax == :x ? H2 : _rx_mat(-π / 2)
+    basis_from_z(ax) = ax == :z ? Matrix{ComplexF64}(I, 2, 2) :
+                       ax == :x ? H2 : _rx_mat(π / 2)
+
+    cur_l1 = basis_to_z(active_axes[1][1]) * k.B1
+    cur_l2 = basis_to_z(active_axes[1][1]) * k.B2
+    push_helios_1q!(1, cur_l1)
+    push_helios_1q!(2, cur_l2)
+    push!(gates, (:zz_phase, 1, 2, active_axes[1][2]))
+
+    for idx in 2:length(active_axes)
+        prev_ax = active_axes[idx - 1][1]
+        next_ax = active_axes[idx][1]
+        trans = basis_to_z(next_ax) * basis_from_z(prev_ax)
+        push_helios_1q!(1, trans)
+        push_helios_1q!(2, trans)
+        push!(gates, (:zz_phase, 1, 2, active_axes[idx][2]))
+    end
+
+    last_ax = active_axes[end][1]
+    push_helios_1q!(1, k.A1 * basis_from_z(last_ax))
+    push_helios_1q!(2, k.A2 * basis_from_z(last_ax))
     return gates
 end
 

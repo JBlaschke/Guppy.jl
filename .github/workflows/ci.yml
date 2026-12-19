@@ -43,3 +43,56 @@ jobs:
           for f in examples/*.jl; do
               julia --project=. "$f"
           done
+
+  hugr-compat:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python hugr validator
+        run: |
+          set -euo pipefail
+          pip install --quiet hugr
+      - name: Emit sample HUGR envelopes and validate with hugr-rs
+        run: |
+          set -euo pipefail
+          julia --project=. -e '
+              using Guppy
+              @guppy function bell()
+                  q0 = qubit()
+                  q1 = qubit()
+                  h(q0)
+                  cx(q0, q1)
+                  result("c0", measure(q0))
+                  result("c1", measure(q1))
+              end
+              @guppy function cond_flip()
+                  q = qubit()
+                  h(q)
+                  m = measure(q)
+                  t = qubit()
+                  if m
+                      x(t)
+                  end
+                  result("t", measure(t))
+              end
+              write_hugr("ci_bell.hugr", compile(bell))
+              write_hugr("ci_cond.hugr", compile(cond_flip))
+          '
+          python -c '
+          import pathlib
+          from hugr.package import Package
+          for path in ("ci_bell.hugr", "ci_cond.hugr"):
+              data = pathlib.Path(path).read_bytes()
+              pkg = Package.from_bytes(data)
+              pkg.validate()
+              print(f"OK: {path} ({len(data)} bytes)")
+          '
+          rm -f ci_bell.hugr ci_cond.hugr

@@ -507,6 +507,7 @@ end
 
 """
     read_hugr_header(data::AbstractVector{UInt8}) -> NamedTuple
+    read_hugr_header(path::AbstractString) -> NamedTuple
 
 Parse and validate the 10-byte HUGR envelope header, returning `(format, zstd)`.
 """
@@ -522,6 +523,13 @@ function read_hugr_header(data::AbstractVector{UInt8})
     flags = data[10]
     zstd  = (flags & 0x01) != 0
     return (format = fmt, zstd = zstd)
+end
+
+function read_hugr_header(path::AbstractString)
+    hdr = open(path, "r") do io
+        read(io, 10)
+    end
+    return read_hugr_header(hdr)
 end
 
 """

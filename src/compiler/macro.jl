@@ -8,8 +8,13 @@ function _parse_guppy_param(arg)
     elseif arg isa Expr && arg.head == :kw
         p = _parse_guppy_param(arg.args[1])
         return GuppyParam(p.name, p.type_expr, arg.args[2], true)
+    elseif arg isa Expr && arg.head == :parameters
+        throw(GuppyCompileError(
+            "@guppy does not support keyword arguments yet; " *
+            "use positional arguments with optional defaults instead"
+        ))
     else
-        error("@guppy: unsupported parameter syntax: $arg")
+        throw(GuppyCompileError("@guppy: unsupported parameter syntax: $arg"))
     end
 end
 
@@ -82,13 +87,13 @@ macro guppy(ex)
         for p in params
     ]
 
-    return esc(quote
-        const $fname = $GuppyFunction(
+    return esc(:(
+        Core.@__doc__ $fname = $GuppyFunction(
             $(QuoteNode(fname)),
             $GuppyParam[$(param_exprs...)],
             $qret, $qbody, $__module__, $qline
         )
-    end)
+    ))
 end
 
 # ---------------------------------------------------------------------------
@@ -230,34 +235,65 @@ Apply an inverse `T†` gate to qubit `q`.
 """
 tdg!(cb::CircuitBuilder, q::QubitSlot) = _apply_1q_gate!(cb.st, "Tdg", q, "tdg!")
 
-"""
-    rx!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+const BuilderAngle = Union{Real,Angle,SymbolicAngle}
 
-Apply an X-axis rotation `Rx(θ)` to qubit `q` (`Real` in radians, or
-[`Angle`](@ref) in half-turns).
 """
-function rx!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+    v!(cb::CircuitBuilder, q::QubitSlot)
+
+Apply a `V` (`√X`) gate to qubit `q`.
+"""
+v!(cb::CircuitBuilder, q::QubitSlot) = _apply_1q_gate!(cb.st, "V", q, "v!")
+
+"""
+    vdg!(cb::CircuitBuilder, q::QubitSlot)
+
+Apply a `V†` (`√X†`) gate to qubit `q`.
+"""
+vdg!(cb::CircuitBuilder, q::QubitSlot) = _apply_1q_gate!(cb.st, "Vdg", q, "vdg!")
+
+"""
+    rx!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle,SymbolicAngle})
+
+Apply an X-axis rotation `Rx(θ)` to qubit `q` (`Real` in radians,
+[`Angle`](@ref) in half-turns, or [`SymbolicAngle`](@ref)).
+"""
+function rx!(cb::CircuitBuilder, q::QubitSlot, θ::BuilderAngle)
     return _apply_rot_1q!(cb.st, "Rx", q, HostVal(θ), "rx!")
 end
 
 """
-    ry!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+    ry!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle,SymbolicAngle})
 
-Apply a Y-axis rotation `Ry(θ)` to qubit `q` (`Real` in radians, or
-[`Angle`](@ref) in half-turns).
+Apply a Y-axis rotation `Ry(θ)` to qubit `q` (`Real` in radians,
+[`Angle`](@ref) in half-turns, or [`SymbolicAngle`](@ref)).
 """
-function ry!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+function ry!(cb::CircuitBuilder, q::QubitSlot, θ::BuilderAngle)
     return _apply_rot_1q!(cb.st, "Ry", q, HostVal(θ), "ry!")
 end
 
 """
-    rz!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+    rz!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle,SymbolicAngle})
 
-Apply a Z-axis rotation `Rz(θ)` to qubit `q` (`Real` in radians, or
-[`Angle`](@ref) in half-turns).
+Apply a Z-axis rotation `Rz(θ)` to qubit `q` (`Real` in radians,
+[`Angle`](@ref) in half-turns, or [`SymbolicAngle`](@ref)).
 """
-function rz!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle})
+function rz!(cb::CircuitBuilder, q::QubitSlot, θ::BuilderAngle)
     return _apply_rot_1q!(cb.st, "Rz", q, HostVal(θ), "rz!")
+end
+
+"""
+    u3!(cb::CircuitBuilder, q::QubitSlot, θ, ϕ, λ)
+
+Apply `U3(θ, ϕ, λ) = Rz(ϕ) Ry(θ) Rz(λ)` to qubit `q`.
+"""
+function u3!(
+            cb::CircuitBuilder, q::QubitSlot,
+            θ::BuilderAngle, ϕ::BuilderAngle, λ::BuilderAngle
+        )
+    rz!(cb, q, λ)
+    ry!(cb, q, θ)
+    rz!(cb, q, ϕ)
+    return UNIT_VAL
 end
 
 """
@@ -288,14 +324,104 @@ function cz!(cb::CircuitBuilder, c::QubitSlot, t::QubitSlot)
 end
 
 """
-    phased_x!(cb::CircuitBuilder, q::QubitSlot, θ::Union{Real,Angle}, ϕ::Union{Real,Angle})
+    crz!(cb::CircuitBuilder, c::QubitSlot, t::QubitSlot, θ)
+
+Apply a controlled-`Rz(θ)` gate with control `c` and target `t`.
+"""
+function crz!(
+            cb::CircuitBuilder, c::QubitSlot, t::QubitSlot, θ::BuilderAngle
+        )
+    _check_distinct_slots!(cb.st, Int[c.slot, t.slot], "crz!")
+    wc = _require_live_slot(cb.st, c.slot, "crz!")
+    wt = _require_live_slot(cb.st, t.slot, "crz!")
+    rw = _to_rotation_wire!(cb.st, HostVal(θ))
+    wc, wt = op_crz!(cb.st.builder, wc, wt, rw)
+    _update_slot!(cb.st, c.slot, wc)
+    _update_slot!(cb.st, t.slot, wt)
+    return UNIT_VAL
+end
+
+"""
+    toffoli!(cb::CircuitBuilder, c1::QubitSlot, c2::QubitSlot, t::QubitSlot)
+
+Apply a 3-qubit Toffoli (`CCX`) gate with controls `(c1, c2)` and target `t`.
+"""
+function toffoli!(
+            cb::CircuitBuilder, c1::QubitSlot, c2::QubitSlot, t::QubitSlot
+        )
+    _check_distinct_slots!(cb.st, Int[c1.slot, c2.slot, t.slot], "toffoli!")
+    w1 = _require_live_slot(cb.st, c1.slot, "toffoli!")
+    w2 = _require_live_slot(cb.st, c2.slot, "toffoli!")
+    w3 = _require_live_slot(cb.st, t.slot, "toffoli!")
+    w1, w2, w3 = op_toffoli!(cb.st.builder, w1, w2, w3)
+    _update_slot!(cb.st, c1.slot, w1)
+    _update_slot!(cb.st, c2.slot, w2)
+    _update_slot!(cb.st, t.slot, w3)
+    return UNIT_VAL
+end
+
+"""
+    ccx!(cb::CircuitBuilder, c1::QubitSlot, c2::QubitSlot, t::QubitSlot)
+
+Alias for [`toffoli!`](@ref).
+"""
+ccx!(cb::CircuitBuilder, c1::QubitSlot, c2::QubitSlot, t::QubitSlot) =
+    toffoli!(cb, c1, c2, t)
+
+"""
+    swap!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot)
+
+Apply a 2-qubit `SWAP` gate (decomposed into 3 CNOTs) to `q1` and `q2`.
+"""
+function swap!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot)
+    cx!(cb, q1, q2)
+    cx!(cb, q2, q1)
+    cx!(cb, q1, q2)
+    return UNIT_VAL
+end
+
+"""
+    rxx!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ)
+
+Apply `exp(-i (θ/2) X⊗X)` to `(q1, q2)`.
+"""
+function rxx!(
+            cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ::BuilderAngle
+        )
+    return pauli_exp!(cb, QubitSlot[q1, q2], "XX", θ)
+end
+
+"""
+    ryy!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ)
+
+Apply `exp(-i (θ/2) Y⊗Y)` to `(q1, q2)`.
+"""
+function ryy!(
+            cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ::BuilderAngle
+        )
+    return pauli_exp!(cb, QubitSlot[q1, q2], "YY", θ)
+end
+
+"""
+    rzz!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ)
+
+Apply `exp(-i (θ/2) Z⊗Z)` to `(q1, q2)`.
+"""
+function rzz!(
+            cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ::BuilderAngle
+        )
+    return pauli_exp!(cb, QubitSlot[q1, q2], "ZZ", θ)
+end
+
+"""
+    phased_x!(cb::CircuitBuilder, q::QubitSlot, θ, ϕ)
 
 Apply a Quantinuum Helios native `PhasedX(θ, ϕ)` gate to qubit `q` (`Real` in
-radians, or [`Angle`](@ref) in half-turns).
+radians, [`Angle`](@ref) in half-turns, or [`SymbolicAngle`](@ref)).
 """
 function phased_x!(
             cb::CircuitBuilder, q::QubitSlot,
-            θ::Union{Real,Angle}, ϕ::Union{Real,Angle}
+            θ::BuilderAngle, ϕ::BuilderAngle
         )
     w  = _require_live_slot(cb.st, q.slot, "phased_x!")
     t1 = _to_radians_wire!(cb.st, HostVal(θ))
@@ -304,14 +430,14 @@ function phased_x!(
 end
 
 """
-    zz_phase!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ::Union{Real,Angle})
+    zz_phase!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot, θ)
 
 Apply a Quantinuum Helios native `ZZPhase(θ)` gate to qubits `q1` and `q2`
-(`Real` in radians, or [`Angle`](@ref) in half-turns).
+(`Real` in radians, [`Angle`](@ref) in half-turns, or [`SymbolicAngle`](@ref)).
 """
 function zz_phase!(
             cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot,
-            θ::Union{Real,Angle}
+            θ::BuilderAngle
         )
     _check_distinct_slots!(cb.st, Int[q1.slot, q2.slot], "zz_phase!")
     w1 = _require_live_slot(cb.st, q1.slot, "zz_phase!")
@@ -323,14 +449,46 @@ function zz_phase!(
 end
 
 """
-    pauli_exp!(cb::CircuitBuilder, qs::Vector{QubitSlot}, pauli::AbstractString, θ::Union{Real,Angle})
+    zz_max!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot)
+
+Apply a Quantinuum Helios native `ZZMax` (`ZZPhase(π/2)`) gate to `(q1, q2)`.
+"""
+function zz_max!(cb::CircuitBuilder, q1::QubitSlot, q2::QubitSlot)
+    return zz_phase!(cb, q1, q2, Float64(π / 2))
+end
+
+"""
+    helios_rz!(cb::CircuitBuilder, q::QubitSlot, θ)
+
+Apply a Quantinuum Helios native `Rz(θ)` gate to qubit `q`.
+"""
+function helios_rz!(cb::CircuitBuilder, q::QubitSlot, θ::BuilderAngle)
+    w = _require_live_slot(cb.st, q.slot, "helios_rz!")
+    tw = _to_radians_wire!(cb.st, HostVal(θ))
+    _update_slot!(cb.st, q.slot, op_helios_rz!(cb.st.builder, w, tw))
+    return UNIT_VAL
+end
+
+"""
+    global_phase!(cb::CircuitBuilder, θ)
+
+Emit a `tket.global_phase.global_phase` operation for angle `θ`.
+"""
+function global_phase!(cb::CircuitBuilder, θ::BuilderAngle)
+    rw = _to_rotation_wire!(cb.st, HostVal(θ))
+    op_global_phase!(cb.st.builder, rw)
+    return UNIT_VAL
+end
+
+"""
+    pauli_exp!(cb::CircuitBuilder, qs::AbstractVector{QubitSlot}, pauli::AbstractString, θ)
 
 Apply a multi-qubit Pauli exponential `exp(-i (θ/2) P)` to `qs`, where `pauli`
 is a string of `'I'`, `'X'`, `'Y'`, `'Z'` characters matching `length(qs)`.
 """
 function pauli_exp!(
-            cb::CircuitBuilder, qs::Vector{QubitSlot},
-            pauli::AbstractString, θ::Union{Real,Angle}
+            cb::CircuitBuilder, qs::AbstractVector{QubitSlot},
+            pauli::AbstractString, θ::BuilderAngle
         )
     return _apply_pauli_exp!(
         cb.st, RegVal(GValue[q for q in qs]),
@@ -369,7 +527,7 @@ end
 
 """
     measure!(cb::CircuitBuilder, q::QubitSlot)
-    measure!(cb::CircuitBuilder, qs::Vector{QubitSlot})
+    measure!(cb::CircuitBuilder, qs::AbstractVector{QubitSlot})
 
 Measure and consume a qubit (or register of qubits) in the computational basis,
 returning the classical outcome handle(s).
@@ -378,17 +536,75 @@ function measure!(cb::CircuitBuilder, q::QubitSlot)
     return _measure_value!(cb.st, q, "measure!")
 end
 
-function measure!(cb::CircuitBuilder, qs::Vector{QubitSlot})
+function measure!(cb::CircuitBuilder, qs::AbstractVector{QubitSlot})
     return RegVal(GValue[measure!(cb, q) for q in qs])
 end
 
 """
-    discard!(cb::CircuitBuilder, q::QubitSlot)
+    lazy_measure!(cb::CircuitBuilder, q::QubitSlot)
 
-Discard (free) a live qubit `q` without recording a measurement result.
+Consume `q` and return a lazy `Measurement` wire handle.
+"""
+function lazy_measure!(cb::CircuitBuilder, q::QubitSlot)
+    w = _consume_slot!(cb.st, q.slot, "lazily measured")
+    return WireVal(op_measure_free!(cb.st.builder, w))
+end
+
+"""
+    read_measurement!(cb::CircuitBuilder, m::GValue)
+
+Read a lazy `Measurement` wire handle produced by [`lazy_measure!`](@ref) into
+a `Bool` wire handle.
+"""
+function read_measurement!(cb::CircuitBuilder, m::GValue)
+    if !(m isa WireVal && m.wire.ty == HUGRMeasurement())
+        _err(cb.st, "`read_measurement!` expects a Measurement value")
+    end
+    return WireVal(op_read_measurement!(cb.st.builder, m.wire))
+end
+
+"""
+    project_z!(cb::CircuitBuilder, q::QubitSlot)
+
+Perform a non-destructive Z-basis projective measurement on `q`, keeping `q`
+alive and returning the `Bool` outcome wire handle.
+"""
+function project_z!(cb::CircuitBuilder, q::QubitSlot)
+    w = _require_live_slot(cb.st, q.slot, "project_z!")
+    w_out, bit = op_project_z!(cb.st.builder, w)
+    _update_slot!(cb.st, q.slot, w_out)
+    return WireVal(bit)
+end
+
+"""
+    measure_and_reset!(cb::CircuitBuilder, q::QubitSlot)
+
+Emit a Helios `LazyMeasureReset` on `q`, returning the `Bool` outcome handle
+while leaving `q` alive in `|0⟩`.
+"""
+function measure_and_reset!(cb::CircuitBuilder, q::QubitSlot)
+    w = _require_live_slot(cb.st, q.slot, "measure_and_reset!")
+    w_out, bit = op_helios_measure_reset!(cb.st.builder, w)
+    _update_slot!(cb.st, q.slot, w_out)
+    return WireVal(bit)
+end
+
+"""
+    discard!(cb::CircuitBuilder, q::QubitSlot)
+    discard!(cb::CircuitBuilder, qs::AbstractVector{QubitSlot})
+
+Discard (free) a live qubit `q` (or register `qs`) without recording a
+measurement result.
 """
 function discard!(cb::CircuitBuilder, q::QubitSlot)
     return _discard_value!(cb.st, q)
+end
+
+function discard!(cb::CircuitBuilder, qs::AbstractVector{QubitSlot})
+    for q in qs
+        _discard_value!(cb.st, q)
+    end
+    return UNIT_VAL
 end
 
 """

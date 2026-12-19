@@ -71,10 +71,12 @@ Lowered directly to `tket.qsystem.helios`:
 
 ## Angles: Radians vs. Half-Turns
 
-Rotation gates accept ordinary Julia `Real` / `Float64` values in **radians**
-as well as [`Angle`](@ref) values measured in **half-turns** (`1.0` half-turn
-= `π` radians), matching Quantinuum Guppy's `angle` convention. Convert between
-units with [`halfturns`](@ref) and [`radians`](@ref):
+Rotation gates accept ordinary Julia `Real` / `Float64` values in **radians**,
+[`Angle`](@ref) values measured in **half-turns** (`1.0` half-turn = `π`
+radians, matching Quantinuum Guppy's `angle` convention), and named
+[`SymbolicAngle`](@ref) parameters via `symbolic_angle("name")` (bound at
+simulation time via `params = Dict("name" => rad)`). Convert between units
+with [`halfturns`](@ref) and [`radians`](@ref):
 
 ```@example lang_angles
 using Guppy

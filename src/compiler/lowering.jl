@@ -24,12 +24,13 @@ mutable struct ModuleCompiler
     next_fn_id::Int
     functions::Vector{FuncDefn}
     subroutines::Dict{Any,CompiledSubroutine}
+    compiling_subroutines::Set{Any}
 end
 
 function ModuleCompiler()
     return ModuleCompiler(
         WireAllocator(), Ref(1), 1, FuncDefn[],
-        Dict{Any,CompiledSubroutine}()
+        Dict{Any,CompiledSubroutine}(), Set{Any}()
     )
 end
 
@@ -44,17 +45,20 @@ mutable struct BlockState
     cur_line::Ref{Union{LineNumberNode,Nothing}}
     returned::Bool
     return_val::GValue
+    in_runtime_branch::Bool
 end
 
 function BlockState(
             mc::ModuleCompiler, builder::DFGBuilder, source_mod::Module;
-            line = nothing
+            line = nothing,
+            in_runtime_branch::Bool = false
         )
     return BlockState(
         mc, builder, Dict{Symbol,GValue}(),
         Dict{Int,Union{Wire,Nothing}}(), Dict{Int,String}(),
         Dict{Int,String}(), source_mod,
-        Ref{Union{LineNumberNode,Nothing}}(line), false, UNIT_VAL
+        Ref{Union{LineNumberNode,Nothing}}(line), false, UNIT_VAL,
+        in_runtime_branch
     )
 end
 
@@ -147,7 +151,7 @@ end
 
 function _is_liftable_host(v)
     return v isa Bool || v isa Integer || v isa AbstractFloat ||
-        v isa Angle || v === π || v isa Irrational
+        v isa Angle || v isa SymbolicAngle || v === π || v isa Irrational
 end
 
 function _host_to_hugr_type(v)::Union{HUGRType,Nothing}
@@ -157,7 +161,7 @@ function _host_to_hugr_type(v)::Union{HUGRType,Nothing}
         return HUGRInt64
     elseif v isa AbstractFloat || v isa Irrational
         return HUGRFloat()
-    elseif v isa Angle
+    elseif v isa Angle || v isa SymbolicAngle
         return HUGRRotation()
     else
         return nothing
@@ -190,6 +194,8 @@ function _lift_to_wire!(
         if target == HUGRRotation()
             if v isa Angle
                 return op_const_rotation!(st.builder, v.halfturns)
+            elseif v isa SymbolicAngle
+                return op_symbolic_angle!(st.builder, v.name)
             elseif v isa Real
                 return op_const_rotation!(st.builder, Float64(v) / Float64(π))
             else
@@ -204,6 +210,11 @@ function _lift_to_wire!(
                 return emit_const!(
                     st.builder, ConstFloat(v.halfturns * Float64(π))
                 )
+            elseif v isa SymbolicAngle
+                rw = op_symbolic_angle!(st.builder, v.name)
+                ht = op_to_halfturns!(st.builder, rw)
+                pi_w = emit_const!(st.builder, ConstFloat(Float64(π)))
+                return op_fmul!(st.builder, ht, pi_w)
             elseif v isa Real
                 return emit_const!(st.builder, ConstFloat(Float64(v)))
             else
@@ -239,6 +250,8 @@ function _lift_to_wire!(
                 return emit_const!(st.builder, ConstInt(6, Int64(v)))
             elseif v isa Angle
                 return op_const_rotation!(st.builder, v.halfturns)
+            elseif v isa SymbolicAngle
+                return op_symbolic_angle!(st.builder, v.name)
             elseif v isa Real
                 return emit_const!(st.builder, ConstFloat(Float64(v)))
             else
@@ -263,12 +276,14 @@ function _to_rotation_wire!(st::BlockState, gv::GValue)::Wire
         v = gv.val
         if v isa Angle
             return op_const_rotation!(st.builder, v.halfturns)
+        elseif v isa SymbolicAngle
+            return op_symbolic_angle!(st.builder, v.name)
         elseif v isa Real
             return op_const_rotation!(st.builder, Float64(v) / Float64(π))
         else
             _err(
                 st,
-                "Expected angle (Real radians or Angle half-turns), " *
+                "Expected angle (Real radians, Angle, or SymbolicAngle), " *
                 "got $(typeof(v))"
             )
         end
@@ -299,12 +314,18 @@ function _to_radians_wire!(st::BlockState, gv::GValue)::Wire
         v = gv.val
         if v isa Angle
             return emit_const!(st.builder, ConstFloat(v.halfturns * Float64(π)))
+        elseif v isa SymbolicAngle
+            rw = op_symbolic_angle!(st.builder, v.name)
+            ht = op_to_halfturns!(st.builder, rw)
+            pi_w = emit_const!(st.builder, ConstFloat(Float64(π)))
+            return op_fmul!(st.builder, ht, pi_w)
         elseif v isa Real
             return emit_const!(st.builder, ConstFloat(Float64(v)))
         else
             _err(
                 st,
-                "Expected angle (Real radians or Angle), got $(typeof(v))"
+                "Expected angle (Real radians, Angle, or SymbolicAngle), " *
+                "got $(typeof(v))"
             )
         end
     elseif gv isa WireVal
@@ -350,13 +371,19 @@ function _collect_assigned!(vars::Set{Symbol}, ex)
             for a in lhs.args
                 a isa Symbol && push!(vars, a)
             end
+        elseif lhs isa Expr && lhs.head == :ref && lhs.args[1] isa Symbol
+            push!(vars, lhs.args[1])
         end
         _collect_assigned!(vars, ex.args[2])
     elseif h in (
         :(+=), :(-=), :(*=), :(/=), :(÷=), :(%=), :(&=), :(|=), :(⊻=)
     )
         lhs = ex.args[1]
-        lhs isa Symbol && push!(vars, lhs)
+        if lhs isa Symbol
+            push!(vars, lhs)
+        elseif lhs isa Expr && lhs.head == :ref && lhs.args[1] isa Symbol
+            push!(vars, lhs.args[1])
+        end
         _collect_assigned!(vars, ex.args[2])
     else
         for a in ex.args
@@ -555,16 +582,17 @@ function _apply_pauli_exp!(
     end
     pstr = uppercase(String(pauli_arg.val))
     slots = Int[]
+    duals = Bool[]
     if qargs isa RegVal || qargs isa TupleVal
         for e in qargs.elems
             s, is_d = _extract_qubit_arg(st, e, "pauli_exp")
-            if is_d
-                _err(st, "dual() view not supported inside pauli_exp register")
-            end
             push!(slots, s)
+            push!(duals, is_d)
         end
-    elseif qargs isa QubitSlot
-        push!(slots, qargs.slot)
+    elseif qargs isa QubitSlot || qargs isa DualQubit
+        s, is_d = _extract_qubit_arg(st, qargs, "pauli_exp")
+        push!(slots, s)
+        push!(duals, is_d)
     else
         _err(st, "pauli_exp first argument must be a Qubit or qubit register")
     end
@@ -578,15 +606,24 @@ function _apply_pauli_exp!(
     end
     _check_distinct_slots!(st, slots, "pauli_exp")
 
+    # Conjugate Pauli string by H on dual() positions:
+    # H*X*H = Z, H*Z*H = X, H*Y*H = -Y (flips sign of θ).
     active = Tuple{Int,Char}[]
+    flip_sign = false
     for (i, ch) in enumerate(pstr)
+        eff_ch = ch
         if ch == 'I'
             continue
-        elseif ch in ('X', 'Y', 'Z')
-            push!(active, (slots[i], ch))
+        elseif ch == 'X'
+            duals[i] && (eff_ch = 'Z')
+        elseif ch == 'Z'
+            duals[i] && (eff_ch = 'X')
+        elseif ch == 'Y'
+            duals[i] && (flip_sign = !flip_sign)
         else
             _err(st, "Invalid Pauli character $(repr(ch)) in $(repr(pstr))")
         end
+        push!(active, (slots[i], eff_ch))
     end
     isempty(active) && return UNIT_VAL
 
@@ -612,7 +649,8 @@ function _apply_pauli_exp!(
     end
     # Central Rz(θ) (supports BOTH host constant AND runtime Float64/Rotation)
     last_s = active[end][1]
-    rot_w = _to_rotation_wire!(st, θ_arg)
+    eff_θ = flip_sign ? _eval_unary_op!(st, :-, θ_arg) : θ_arg
+    rot_w = _to_rotation_wire!(st, eff_θ)
     w_last = _require_live_slot(st, last_s, "pauli_exp")
     _update_slot!(st, last_s, op_rot_1q!(st.builder, "Rz", w_last, rot_w))
     # Reverse CNOT ladder
@@ -1170,6 +1208,7 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             w = _require_live_slot(st, s, "measure_and_reset")
             is_d && (w = op_1q!(st.builder, "H", w))
             w_out, bit = op_helios_measure_reset!(st.builder, w)
+            is_d && (w_out = op_1q!(st.builder, "H", w_out))
             _update_slot!(st, s, w_out)
             return WireVal(bit)
         elseif fn_expr == :discard
@@ -1177,9 +1216,11 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             return _discard_value!(st, args[1])
         elseif fn_expr == :reset
             length(args) == 1 || _err(st, "`reset(q)` expects 1 argument")
-            s, _ = _extract_qubit_arg(st, args[1], "reset")
+            s, is_d = _extract_qubit_arg(st, args[1], "reset")
             w = _require_live_slot(st, s, "reset")
-            _update_slot!(st, s, op_reset!(st.builder, w))
+            w = op_reset!(st.builder, w)
+            is_d && (w = op_1q!(st.builder, "H", w))
+            _update_slot!(st, s, w)
             return UNIT_VAL
 
         # Standard 1-qubit gates
@@ -1297,23 +1338,30 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             if length(args) != 3
                 _err(st, "`phased_x(q, θ, ϕ)` expects 3 arguments")
             end
-            s, _ = _extract_qubit_arg(st, args[1], "phased_x")
+            s, is_d = _extract_qubit_arg(st, args[1], "phased_x")
             w = _require_live_slot(st, s, "phased_x")
             t1 = _to_radians_wire!(st, args[2])
             t2 = _to_radians_wire!(st, args[3])
-            _update_slot!(st, s, op_helios_phased_x!(st.builder, w, t1, t2))
+            is_d && (w = op_1q!(st.builder, "H", w))
+            w = op_helios_phased_x!(st.builder, w, t1, t2)
+            is_d && (w = op_1q!(st.builder, "H", w))
+            _update_slot!(st, s, w)
             return UNIT_VAL
         elseif fn_expr == :zz_phase
             if length(args) != 3
                 _err(st, "`zz_phase(q1, q2, θ)` expects 3 arguments")
             end
-            s1, _ = _extract_qubit_arg(st, args[1], "zz_phase")
-            s2, _ = _extract_qubit_arg(st, args[2], "zz_phase")
+            s1, d1 = _extract_qubit_arg(st, args[1], "zz_phase")
+            s2, d2 = _extract_qubit_arg(st, args[2], "zz_phase")
             _check_distinct_slots!(st, Int[s1, s2], "zz_phase")
             w1 = _require_live_slot(st, s1, "zz_phase")
             w2 = _require_live_slot(st, s2, "zz_phase")
             tw = _to_radians_wire!(st, args[3])
+            d1 && (w1 = op_1q!(st.builder, "H", w1))
+            d2 && (w2 = op_1q!(st.builder, "H", w2))
             w1, w2 = op_helios_zz_phase!(st.builder, w1, w2, tw)
+            d1 && (w1 = op_1q!(st.builder, "H", w1))
+            d2 && (w2 = op_1q!(st.builder, "H", w2))
             _update_slot!(st, s1, w1)
             _update_slot!(st, s2, w2)
             return UNIT_VAL
@@ -1321,13 +1369,17 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             if length(args) != 2
                 _err(st, "`zz_max(q1, q2)` expects 2 arguments")
             end
-            s1, _ = _extract_qubit_arg(st, args[1], "zz_max")
-            s2, _ = _extract_qubit_arg(st, args[2], "zz_max")
+            s1, d1 = _extract_qubit_arg(st, args[1], "zz_max")
+            s2, d2 = _extract_qubit_arg(st, args[2], "zz_max")
             _check_distinct_slots!(st, Int[s1, s2], "zz_max")
             w1 = _require_live_slot(st, s1, "zz_max")
             w2 = _require_live_slot(st, s2, "zz_max")
             tw = emit_const!(st.builder, ConstFloat(Float64(π / 2)))
+            d1 && (w1 = op_1q!(st.builder, "H", w1))
+            d2 && (w2 = op_1q!(st.builder, "H", w2))
             w1, w2 = op_helios_zz_phase!(st.builder, w1, w2, tw)
+            d1 && (w1 = op_1q!(st.builder, "H", w1))
+            d2 && (w2 = op_1q!(st.builder, "H", w2))
             _update_slot!(st, s1, w1)
             _update_slot!(st, s2, w2)
             return UNIT_VAL
@@ -1335,10 +1387,13 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             if length(args) != 2
                 _err(st, "`helios_rz(q, θ)` expects 2 arguments")
             end
-            s, _ = _extract_qubit_arg(st, args[1], "helios_rz")
+            s, is_d = _extract_qubit_arg(st, args[1], "helios_rz")
             w = _require_live_slot(st, s, "helios_rz")
             tw = _to_radians_wire!(st, args[2])
-            _update_slot!(st, s, op_helios_rz!(st.builder, w, tw))
+            is_d && (w = op_1q!(st.builder, "H", w))
+            w = op_helios_rz!(st.builder, w, tw)
+            is_d && (w = op_1q!(st.builder, "H", w))
+            _update_slot!(st, s, w)
             return UNIT_VAL
 
         # High-level mathematical / VQE / MPS operations
@@ -1351,7 +1406,7 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             if length(args) != 2
                 _err(st, "`unitary1q!(q, U)` expects 2 arguments")
             end
-            s, _ = _extract_qubit_arg(st, args[1], "unitary1q!")
+            s, is_d = _extract_qubit_arg(st, args[1], "unitary1q!")
             if !(args[2] isa HostVal && args[2].val isa AbstractMatrix)
                 _err(
                     st,
@@ -1359,7 +1414,12 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
                     "matrix `U`"
                 )
             end
-            e = zyz_decompose(args[2].val)
+            U = ComplexF64.(args[2].val)
+            if is_d
+                H2 = (1 / sqrt(2)) * ComplexF64[1 1; 1 -1]
+                U = H2 * U * H2
+            end
+            e = zyz_decompose(U)
             gates = Tuple[]
             abs(mod2pi(e.δ + π) - π) > 1e-10 && push!(gates, (:rz, 1, e.δ))
             abs(mod2pi(e.β + π) - π) > 1e-10 && push!(gates, (:ry, 1, e.β))
@@ -1370,8 +1430,8 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             if length(args) != 3
                 _err(st, "`unitary2q!(q0, q1, U)` expects 3 arguments")
             end
-            s0, _ = _extract_qubit_arg(st, args[1], "unitary2q!")
-            s1, _ = _extract_qubit_arg(st, args[2], "unitary2q!")
+            s0, d0 = _extract_qubit_arg(st, args[1], "unitary2q!")
+            s1, d1 = _extract_qubit_arg(st, args[2], "unitary2q!")
             _check_distinct_slots!(st, Int[s0, s1], "unitary2q!")
             if !(args[3] isa HostVal && args[3].val isa AbstractMatrix)
                 _err(
@@ -1380,9 +1440,32 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
                     "unitary matrix `U`"
                 )
             end
-            gates = kak_to_circuit_gates(args[3].val)
+            U = ComplexF64.(args[3].val)
+            if d0 || d1
+                I2 = Matrix{ComplexF64}(I, 2, 2)
+                H2 = (1 / sqrt(2)) * ComplexF64[1 1; 1 -1]
+                conj_m = kron(d0 ? H2 : I2, d1 ? H2 : I2)
+                U = conj_m * U * conj_m
+            end
+            gates = kak_to_circuit_gates(U)
             _apply_decomp_gates!(st, Int[s0, s1], gates)
             return UNIT_VAL
+        elseif fn_expr == :global_phase
+            if length(args) != 1
+                _err(st, "`global_phase(θ)` expects 1 argument")
+            end
+            rw = _to_rotation_wire!(st, args[1])
+            op_global_phase!(st.builder, rw)
+            return UNIT_VAL
+        elseif fn_expr == :symbolic_angle
+            if !(length(args) == 1 && args[1] isa HostVal &&
+                    args[1].val isa AbstractString)
+                _err(
+                    st,
+                    "`symbolic_angle(name)` expects 1 compile-time String"
+                )
+            end
+            return HostVal(SymbolicAngle(String(args[1].val)))
 
         # Results
         elseif fn_expr == :result
@@ -1540,7 +1623,7 @@ end
 function _can_compile_as_hugr_call(gf::GuppyFunction, args::Vector{GValue})
     length(args) == length(gf.params) || return false
     for (p, a) in zip(gf.params, args)
-        if a isa QubitSlot
+        if a isa QubitSlot || a isa DualQubit
             continue
         elseif a isa WireVal
             continue
@@ -1607,22 +1690,34 @@ function _emit_hugr_subroutine_call!(
     borrowed_indices = Int[]
     call_wires       = Wire[]
     borrowed_slots   = Int[]
+    borrowed_duals   = Bool[]
     seen_slots       = Int[]
 
     for (i, (p, a)) in enumerate(zip(gf.params, args))
         pty, is_owned = _parse_type_annotation(gf.mod, p.type_expr)
-        if a isa QubitSlot
-            push!(seen_slots, a.slot)
+        if a isa QubitSlot || a isa DualQubit
+            if pty !== nothing && !(pty isa HUGRQubit)
+                _err(
+                    st,
+                    "Parameter `$(p.name)` of `@guppy function $(gf.name)` " *
+                    "expects $pty, got Qubit"
+                )
+            end
+            s, is_d = _extract_qubit_arg(st, a, string(gf.name))
+            push!(seen_slots, s)
             push!(in_types, HUGRQubit())
             push!(param_owned, is_owned)
             if is_owned
-                cw = _consume_slot!(st, a.slot, "moved into `$(gf.name)`")
+                cw = _consume_slot!(st, s, "moved into `$(gf.name)`")
+                is_d && (cw = op_1q!(st.builder, "H", cw))
                 push!(call_wires, cw)
             else
-                cw = _require_live_slot(st, a.slot, string(gf.name))
+                cw = _require_live_slot(st, s, string(gf.name))
+                is_d && (cw = op_1q!(st.builder, "H", cw))
                 push!(call_wires, cw)
                 push!(borrowed_indices, i)
-                push!(borrowed_slots, a.slot)
+                push!(borrowed_slots, s)
+                push!(borrowed_duals, is_d)
             end
         else
             target = (pty isa HUGRType) ? pty : nothing
@@ -1636,7 +1731,8 @@ function _emit_hugr_subroutine_call!(
 
     cache_key = (gf, in_types, param_owned)
     if !haskey(st.mc.subroutines, cache_key)
-        sym = "_fn_$(st.mc.next_fn_id)_$(gf.name)"
+        safe_name = replace(String(gf.name), r"[^A-Za-z0-9_]" => "_")
+        sym = "_fn_$(st.mc.next_fn_id)_$(safe_name)"
         st.mc.next_fn_id += 1
 
         # Determine return type upfront if annotated (enables recursion)
@@ -1655,102 +1751,126 @@ function _emit_hugr_subroutine_call!(
             )
         end
 
-        # Compile callee body in its own DFGBuilder (out_types finalized below)
-        callee_builder = DFGBuilder(st.mc.alloc, in_types, HUGRType[])
-        callee_st = BlockState(st.mc, callee_builder, gf.mod; line = gf.line)
-        callee_param_slots = Dict{Int,Int}() # arg_idx -> callee slot id
-        for (i, (p, ty)) in enumerate(zip(gf.params, in_types))
-            in_w = callee_builder.dfg.inputs[i]
-            if ty == HUGRQubit()
-                qs = _alloc_slot!(callee_st, in_w, string(p.name))
-                callee_st.env[p.name] = qs
-                callee_param_slots[i] = qs.slot
-            else
-                callee_st.env[p.name] = WireVal(in_w)
-            end
-        end
-
-        res_val = _eval_expr!(callee_st, gf.body)
-        if callee_st.returned
-            res_val = callee_st.return_val
-        end
-
-        # Collect outputs: explicit return (if any) + borrowed qubit wires
-        out_wires        = Wire[]
-        out_types_final  = HUGRType[]
-        exp_ret_ty_final = nothing
-        returned_slot    = nothing
-
-        has_val = res_val !== UNIT_VAL &&
-            !(res_val isa HostVal && res_val.val === nothing)
-        if has_val
-            if res_val isa QubitSlot
-                rw = _consume_slot!(
-                    callee_st, res_val.slot, "returned from `$(gf.name)`"
-                )
-                returned_slot = res_val.slot
-                push!(out_wires, rw)
-                push!(out_types_final, HUGRQubit())
-                exp_ret_ty_final = HUGRQubit()
-            else
-                rw = _lift_to_wire!(callee_st, res_val)
-                push!(out_wires, rw)
-                push!(out_types_final, rw.ty)
-                exp_ret_ty_final = rw.ty
-            end
-        end
-
-        # Append borrowed qubits in parameter order
-        borrowed_callee_slots = Set{Int}()
-        for bi in borrowed_indices
-            cs = callee_param_slots[bi]
-            push!(borrowed_callee_slots, cs)
-            if get(callee_st.slot_wire, cs, nothing) === nothing
-                pname = gf.params[bi].name
-                _own_err(
-                    callee_st,
-                    "Borrowed qubit parameter `$pname` in `$(gf.name)` was " *
-                    "consumed. Annotate `$pname::Owned{Qubit}` if this " *
-                    "function should consume it."
-                )
-            end
-            push!(out_wires, callee_st.slot_wire[cs]::Wire)
-            push!(out_types_final, HUGRQubit())
-        end
-
-        # Verify no other qubits leaked in callee
-        for (sid, w) in callee_st.slot_wire
-            if w !== nothing && !(sid in borrowed_callee_slots) &&
-                    sid != returned_slot
-                lbl = get(callee_st.slot_name, sid, "qubit#$sid")
-                _own_err(
-                    callee_st,
-                    "Qubit `$lbl` is leaked at end of `@guppy function " *
-                    "$(gf.name)`. Call `measure` or `discard`, or return it."
-                )
-            end
-        end
-
-        callee_builder.dfg.out_types = out_types_final
-        finish_dfg!(callee_builder, out_wires)
-        fn_defn = FuncDefn(
-            sym, string(gf.name), false, false,
-            in_types, out_types_final, callee_builder.dfg
-        )
-        push!(st.mc.functions, fn_defn)
-
-        sub = CompiledSubroutine(
-            sym, in_types, out_types_final,
-            borrowed_indices, exp_ret_ty_final !== nothing, exp_ret_ty_final
-        )
-        if known_ret && st.mc.subroutines[cache_key].out_types != out_types_final
+        if cache_key in st.mc.compiling_subroutines
             _err(
                 st,
-                "Return type of `@guppy function $(gf.name)` does not match " *
-                "annotation $(gf.return_type_expr)"
+                "Recursive `@guppy function $(gf.name)` requires an " *
+                "explicit return type annotation (e.g. `::Bool`, `::Int`, " *
+                "`::Qubit`, or `::Nothing`)"
             )
         end
-        st.mc.subroutines[cache_key] = sub
+        push!(st.mc.compiling_subroutines, cache_key)
+        try
+            # Compile callee body in its own DFGBuilder
+            callee_builder = DFGBuilder(st.mc.alloc, in_types, HUGRType[])
+            callee_st = BlockState(
+                st.mc, callee_builder, gf.mod; line = gf.line
+            )
+            callee_param_slots = Dict{Int,Int}() # arg_idx -> callee slot id
+            for (i, (p, ty)) in enumerate(zip(gf.params, in_types))
+                in_w = callee_builder.dfg.inputs[i]
+                if ty == HUGRQubit()
+                    qs = _alloc_slot!(callee_st, in_w, string(p.name))
+                    callee_st.env[p.name] = qs
+                    callee_param_slots[i] = qs.slot
+                else
+                    callee_st.env[p.name] = WireVal(in_w)
+                end
+            end
+
+            res_val = _eval_expr!(callee_st, gf.body)
+            if callee_st.returned
+                res_val = callee_st.return_val
+            end
+
+            # Collect outputs: explicit return (if any) + borrowed qubit wires
+            out_wires        = Wire[]
+            out_types_final  = HUGRType[]
+            exp_ret_ty_final = nothing
+            returned_slot    = nothing
+
+            has_val = res_val !== UNIT_VAL &&
+                !(res_val isa HostVal && res_val.val === nothing)
+            if has_val
+                if res_val isa DualQubit
+                    _err(
+                        callee_st,
+                        "Cannot return a `dual(q)` view from HUGR " *
+                        "subroutine `$(gf.name)`"
+                    )
+                elseif res_val isa QubitSlot
+                    rw = _consume_slot!(
+                        callee_st, res_val.slot, "returned from `$(gf.name)`"
+                    )
+                    returned_slot = res_val.slot
+                    push!(out_wires, rw)
+                    push!(out_types_final, HUGRQubit())
+                    exp_ret_ty_final = HUGRQubit()
+                else
+                    rw = _lift_to_wire!(callee_st, res_val)
+                    push!(out_wires, rw)
+                    push!(out_types_final, rw.ty)
+                    exp_ret_ty_final = rw.ty
+                end
+            end
+
+            # Append borrowed qubits in parameter order
+            borrowed_callee_slots = Set{Int}()
+            for bi in borrowed_indices
+                cs = callee_param_slots[bi]
+                push!(borrowed_callee_slots, cs)
+                if get(callee_st.slot_wire, cs, nothing) === nothing
+                    pname = gf.params[bi].name
+                    _own_err(
+                        callee_st,
+                        "Borrowed qubit parameter `$pname` in `$(gf.name)` " *
+                        "was consumed. Annotate `$pname::Owned{Qubit}` if " *
+                        "this function should consume it."
+                    )
+                end
+                push!(out_wires, callee_st.slot_wire[cs]::Wire)
+                push!(out_types_final, HUGRQubit())
+            end
+
+            # Verify no other qubits leaked in callee
+            for (sid, w) in callee_st.slot_wire
+                if w !== nothing && !(sid in borrowed_callee_slots) &&
+                        sid != returned_slot
+                    lbl = get(callee_st.slot_name, sid, "qubit#$sid")
+                    _own_err(
+                        callee_st,
+                        "Qubit `$lbl` is leaked at end of `@guppy function " *
+                        "$(gf.name)`. Call `measure` or `discard`, or " *
+                        "return it."
+                    )
+                end
+            end
+
+            callee_builder.dfg.out_types = out_types_final
+            finish_dfg!(callee_builder, out_wires)
+            fn_defn = FuncDefn(
+                sym, string(gf.name), false, false,
+                in_types, out_types_final, callee_builder.dfg
+            )
+            push!(st.mc.functions, fn_defn)
+
+            sub = CompiledSubroutine(
+                sym, in_types, out_types_final,
+                borrowed_indices, exp_ret_ty_final !== nothing,
+                exp_ret_ty_final
+            )
+            if known_ret &&
+                    st.mc.subroutines[cache_key].out_types != out_types_final
+                _err(
+                    st,
+                    "Return type of `@guppy function $(gf.name)` does not " *
+                    "match annotation $(gf.return_type_expr)"
+                )
+            end
+            st.mc.subroutines[cache_key] = sub
+        finally
+            delete!(st.mc.compiling_subroutines, cache_key)
+        end
     end
 
     sub = st.mc.subroutines[cache_key]
@@ -1768,8 +1888,10 @@ function _emit_hugr_subroutine_call!(
             WireVal(w)
         end
     end
-    for bs in borrowed_slots
-        _update_slot!(st, bs, ret_wires[idx])
+    for (bs, is_d) in zip(borrowed_slots, borrowed_duals)
+        rw = ret_wires[idx]
+        is_d && (rw = op_1q!(st.builder, "H", rw))
+        _update_slot!(st, bs, rw)
         idx += 1
     end
     return ret_val
@@ -1813,9 +1935,17 @@ end
 
 function _promote_assigned_host_vars!(st::BlockState, assigned::Set{Symbol})
     for v in sort!(collect(assigned))
-        if haskey(st.env, v) && st.env[v] isa HostVal &&
-           _is_liftable_host(st.env[v].val)
-            st.env[v] = WireVal(_lift_to_wire!(st, st.env[v]))
+        if haskey(st.env, v) && st.env[v] isa HostVal
+            hv = st.env[v].val
+            if _is_liftable_host(hv)
+                st.env[v] = WireVal(_lift_to_wire!(st, st.env[v]))
+            elseif hv isa AbstractVector && !isempty(hv) &&
+                    all(_is_liftable_host, hv)
+                elems = GValue[
+                    WireVal(_lift_to_wire!(st, HostVal(e))) for e in hv
+                ]
+                st.env[v] = RegVal(elems)
+            end
         end
     end
 end
@@ -1841,7 +1971,7 @@ function _clone_state_for_block(
     return BlockState(
         st.mc, builder, new_env, new_slot_wire,
         copy(st.slot_name), copy(st.slot_consumed),
-        st.source_mod, st.cur_line, false, UNIT_VAL
+        st.source_mod, st.cur_line, false, UNIT_VAL, true
     )
 end
 
@@ -1855,9 +1985,40 @@ function _eval_if!(
     )
 end
 
+function _merge_scalar_type(vt::GValue, ve::GValue)::Union{HUGRType,Nothing}
+    tt = if vt isa WireVal
+        vt.wire.ty
+    elseif vt isa HostVal
+        _host_to_hugr_type(vt.val)
+    else
+        nothing
+    end
+    te = if ve isa WireVal
+        ve.wire.ty
+    elseif ve isa HostVal
+        _host_to_hugr_type(ve.val)
+    else
+        nothing
+    end
+    if tt !== nothing && te !== nothing
+        if tt == HUGRFloat() || te == HUGRFloat()
+            return HUGRFloat()
+        elseif tt == te
+            return tt
+        end
+    end
+    return nothing
+end
+
+function _is_bool_gvalue(gv::GValue)::Bool
+    return (gv isa WireVal && gv.wire.ty == HUGRBool) ||
+        (gv isa HostVal && gv.val isa Bool)
+end
+
 function _eval_if_with_cond!(
             st::BlockState, cond_val::GValue, then_ex, else_ex;
-            need_value::Bool = true
+            need_value::Bool     = true,
+            short_circuit::Symbol = :none
         )
     # Compile-time static folding when condition is known on the host!
     if cond_val isa HostVal
@@ -1908,11 +2069,54 @@ function _eval_if_with_cond!(
     # Compile then & else blocks
     tb = DFGBuilder(alloc, carry_types, HUGRType[])
     st_then = _clone_state_for_block(st, tb, live_slots, var_paths, 1)
-    val_then = _eval_expr!(st_then, then_ex)
+    val_then = if short_circuit == :or
+        HostVal(true)
+    else
+        _eval_expr!(st_then, then_ex)
+    end
 
     fb = DFGBuilder(alloc, carry_types, HUGRType[])
     st_else = _clone_state_for_block(st, fb, live_slots, var_paths, 1)
-    val_else = else_ex === nothing ? UNIT_VAL : _eval_expr!(st_else, else_ex)
+    val_else = if short_circuit == :and
+        _is_bool_gvalue(val_then) ? HostVal(false) : UNIT_VAL
+    elseif else_ex === nothing
+        UNIT_VAL
+    else
+        _eval_expr!(st_else, else_ex)
+    end
+
+    eff_need_value = if short_circuit == :and
+        _is_bool_gvalue(val_then)
+    elseif short_circuit == :or
+        _is_bool_gvalue(val_else)
+    else
+        need_value
+    end
+    if short_circuit == :or && !eff_need_value
+        val_then = UNIT_VAL
+    end
+
+    # Handle early `return` inside runtime `if`/`else` branches
+    both_returned = st_then.returned && st_else.returned
+    if st_then.returned != st_else.returned
+        if else_ex === nothing || short_circuit != :none
+            _err(
+                st,
+                "Early `return` inside a single branch of a runtime `if` " *
+                "without an `else` branch is only supported at statement " *
+                "position inside a block"
+            )
+        end
+    end
+    if st_then.returned
+        val_then = st_then.return_val
+    end
+    if st_else.returned
+        val_else = st_else.return_val
+    end
+    if both_returned
+        eff_need_value = true
+    end
 
     # 1. Check linear ownership consistency on pre-existing live qubit slots
     surviving_slots = Int[]
@@ -1942,92 +2146,80 @@ function _eval_if_with_cond!(
     new_common_vars = Symbol[]
     new_common_types = HUGRType[]
     new_common_is_qubit = Bool[]
+    aliased_outer_vars = Tuple{Symbol,Int}[]
     merged_new_slots_then = Set{Int}()
     merged_new_slots_else = Set{Int}()
 
     for v in sort!(collect(intersect(keys(st_then.env), keys(st_else.env))))
         v in existing_vars && continue
         vt, ve = st_then.env[v], st_else.env[v]
-        if vt isa QubitSlot && ve isa QubitSlot &&
-           get(st_then.slot_wire, vt.slot, nothing) !== nothing &&
-           get(st_else.slot_wire, ve.slot, nothing) !== nothing
-            push!(new_common_vars, v)
-            push!(new_common_types, HUGRQubit())
-            push!(new_common_is_qubit, true)
-            push!(merged_new_slots_then, vt.slot)
-            push!(merged_new_slots_else, ve.slot)
-        else
-            tt = if vt isa WireVal
-                vt.wire.ty
-            elseif vt isa HostVal
-                _host_to_hugr_type(vt.val)
-            else
-                nothing
-            end
-            te = if ve isa WireVal
-                ve.wire.ty
-            elseif ve isa HostVal
-                _host_to_hugr_type(ve.val)
-            else
-                nothing
-            end
-            if tt !== nothing && te !== nothing
-                mt = if tt == HUGRFloat() || te == HUGRFloat()
-                    HUGRFloat()
-                elseif tt == te
-                    tt
+        if vt isa QubitSlot && ve isa QubitSlot
+            t_in_outer = vt.slot in live_slot_set
+            e_in_outer = ve.slot in live_slot_set
+            if t_in_outer || e_in_outer
+                if vt.slot == ve.slot && t_in_outer && e_in_outer &&
+                        get(st_then.slot_wire, vt.slot, nothing) !== nothing &&
+                        get(st_else.slot_wire, ve.slot, nothing) !== nothing
+                    push!(aliased_outer_vars, (v, vt.slot))
                 else
-                    nothing
+                    _own_err(
+                        st,
+                        "Inconsistent outer qubit move into `$v` across " *
+                        "`if`/`else` branches"
+                    )
                 end
-                if mt !== nothing
-                    push!(new_common_vars, v)
-                    push!(new_common_types, mt)
-                    push!(new_common_is_qubit, false)
-                end
+            elseif get(st_then.slot_wire, vt.slot, nothing) !== nothing &&
+                    get(st_else.slot_wire, ve.slot, nothing) !== nothing &&
+                    !(vt.slot in merged_new_slots_then) &&
+                    !(ve.slot in merged_new_slots_else)
+                push!(new_common_vars, v)
+                push!(new_common_types, HUGRQubit())
+                push!(new_common_is_qubit, true)
+                push!(merged_new_slots_then, vt.slot)
+                push!(merged_new_slots_else, ve.slot)
+            end
+        else
+            mt = _merge_scalar_type(vt, ve)
+            if mt !== nothing
+                push!(new_common_vars, v)
+                push!(new_common_types, mt)
+                push!(new_common_is_qubit, false)
             end
         end
     end
 
-    # 3. Check expression result value (`m ? a : b` or `y = if m ... end`)
+    # 3. Check expression result value (`m ? a : b`, `y = if m ... end`, or
+    #    both-branch `return`)
     expr_ret_ty = nothing
     expr_ret_is_qubit = false
-    if need_value && else_ex !== nothing &&
-       val_then !== UNIT_VAL && val_else !== UNIT_VAL
-        if val_then isa QubitSlot && val_else isa QubitSlot &&
-           get(st_then.slot_wire, val_then.slot, nothing) !== nothing &&
-           get(st_else.slot_wire, val_else.slot, nothing) !== nothing &&
-           !(val_then.slot in live_slot_set) &&
-           !(val_else.slot in live_slot_set) &&
-           !(val_then.slot in merged_new_slots_then) &&
-           !(val_else.slot in merged_new_slots_else)
-            expr_ret_ty = HUGRQubit()
-            expr_ret_is_qubit = true
-            push!(merged_new_slots_then, val_then.slot)
-            push!(merged_new_slots_else, val_else.slot)
-        else
-            tt = if val_then isa WireVal
-                val_then.wire.ty
-            elseif val_then isa HostVal
-                _host_to_hugr_type(val_then.val)
-            else
-                nothing
-            end
-            te = if val_else isa WireVal
-                val_else.wire.ty
-            elseif val_else isa HostVal
-                _host_to_hugr_type(val_else.val)
-            else
-                nothing
-            end
-            if tt !== nothing && te !== nothing
-                expr_ret_ty = if tt == HUGRFloat() || te == HUGRFloat()
-                    HUGRFloat()
-                elseif tt == te
-                    tt
+    expr_ret_outer_slot = nothing
+    has_else_branch = (else_ex !== nothing) || (short_circuit != :none)
+    if eff_need_value && has_else_branch &&
+            val_then !== UNIT_VAL && val_else !== UNIT_VAL
+        if val_then isa QubitSlot && val_else isa QubitSlot
+            t_in_outer = val_then.slot in live_slot_set
+            e_in_outer = val_else.slot in live_slot_set
+            if t_in_outer || e_in_outer
+                if val_then.slot == val_else.slot && t_in_outer && e_in_outer
+                    expr_ret_outer_slot = val_then.slot
                 else
-                    nothing
+                    _own_err(
+                        st,
+                        "Inconsistent outer qubit returned across " *
+                        "`if`/`else` branches"
+                    )
                 end
+            elseif get(st_then.slot_wire, val_then.slot, nothing) !== nothing &&
+                    get(st_else.slot_wire, val_else.slot, nothing) !== nothing &&
+                    !(val_then.slot in merged_new_slots_then) &&
+                    !(val_else.slot in merged_new_slots_else)
+                expr_ret_ty = HUGRQubit()
+                expr_ret_is_qubit = true
+                push!(merged_new_slots_then, val_then.slot)
+                push!(merged_new_slots_else, val_else.slot)
             end
+        else
+            expr_ret_ty = _merge_scalar_type(val_then, val_else)
         end
     end
 
@@ -2039,7 +2231,7 @@ function _eval_if_with_cond!(
     for (branch_name, bst, allowed_new) in branches
         for (sid, w) in bst.slot_wire
             if w !== nothing && !(sid in live_slot_set) &&
-               !(sid in allowed_new)
+                    !(sid in allowed_new)
                 lbl = get(bst.slot_name, sid, "qubit#$sid")
                 _own_err(
                     bst,
@@ -2150,11 +2342,34 @@ function _eval_if_with_cond!(
         end
         oi += 1
     end
-    if expr_ret_ty !== nothing
-        return expr_ret_is_qubit ?
-            _alloc_slot!(st, cfg_outs[oi], "if_val") : WireVal(cfg_outs[oi])
+    for (v, outer_slot) in aliased_outer_vars
+        st.env[v] = QubitSlot(outer_slot)
+        st.slot_name[outer_slot] = string(v)
     end
-    return UNIT_VAL
+    # Propagate MovedVar when an outer variable was moved in both branches
+    for v in existing_vars
+        vt = get(st_then.env, v, nothing)
+        ve = get(st_else.env, v, nothing)
+        if vt isa MovedVar && ve isa MovedVar
+            st.env[v] = vt
+        elseif vt isa MovedVar || ve isa MovedVar
+            mv = vt isa MovedVar ? vt : ve
+            st.env[v] = MovedVar(v, "may have been $(mv.reason) in branch")
+        end
+    end
+    ret_gv::GValue = if expr_ret_outer_slot !== nothing
+        QubitSlot(expr_ret_outer_slot)
+    elseif expr_ret_ty !== nothing
+        expr_ret_is_qubit ?
+            _alloc_slot!(st, cfg_outs[oi], "if_val") : WireVal(cfg_outs[oi])
+    else
+        UNIT_VAL
+    end
+    if both_returned
+        st.returned = true
+        st.return_val = ret_gv
+    end
+    return ret_gv
 end
 
 function _eval_while!(st::BlockState, cond_ex, body_ex)
@@ -2181,7 +2396,14 @@ function _eval_while!(st::BlockState, cond_ex, body_ex)
     cond_val = _eval_expr!(st_hdr, cond_ex)
     cond_w = _lift_to_wire!(st_hdr, cond_val; target = HUGRBool)
 
-    # Verify header neither consumed outer qubits nor leaked local qubits
+    # Verify header neither returned early, consumed outer qubits, nor leaked
+    if st_hdr.returned
+        _err(
+            st_hdr,
+            "Early `return` inside a runtime `while` loop is not supported; " *
+            "use a loop condition flag instead"
+        )
+    end
     for s in live_slots
         if get(st_hdr.slot_wire, s, nothing) === nothing
             lbl = get(st.slot_name, s, "qubit#$s")
@@ -2219,6 +2441,13 @@ function _eval_while!(st::BlockState, cond_ex, body_ex)
     bb = DFGBuilder(alloc, carry_types, vcat(HUGRType[HUGRUnit], carry_types))
     st_body = _clone_state_for_block(st, bb, live_slots, var_paths, 1)
     _eval_expr!(st_body, body_ex)
+    if st_body.returned
+        _err(
+            st_body,
+            "Early `return` inside a runtime `while` loop is not supported; " *
+            "use a loop condition flag instead"
+        )
+    end
 
     for s in live_slots
         if get(st_body.slot_wire, s, nothing) === nothing
@@ -2277,15 +2506,45 @@ function _eval_while!(st::BlockState, cond_ex, body_ex)
     return UNIT_VAL
 end
 
+function _collect_binding_syms!(syms::Vector{Symbol}, lhs)
+    if lhs isa Symbol
+        lhs != :_ && push!(syms, lhs)
+    elseif lhs isa Expr && lhs.head == :tuple
+        for a in lhs.args
+            _collect_binding_syms!(syms, a)
+        end
+    end
+end
+
+function _save_env_bindings(env::Dict{Symbol,GValue}, syms::Vector{Symbol})
+    saved = Dict{Symbol,Union{GValue,Nothing}}()
+    for s in syms
+        saved[s] = haskey(env, s) ? env[s] : nothing
+    end
+    return saved
+end
+
+function _restore_env_bindings!(
+            env::Dict{Symbol,GValue}, saved::Dict{Symbol,Union{GValue,Nothing}}
+        )
+    for (s, val) in saved
+        if val === nothing
+            delete!(env, s)
+        else
+            env[s] = val
+        end
+    end
+end
+
 function _eval_for!(st::BlockState, spec_ex, body_ex)
     spec_ex isa Expr && spec_ex.head == :(=) ||
         _err(st, "Unsupported `for` loop header: $spec_ex")
     lhs = spec_ex.args[1]
     iter_val = _eval_expr!(st, spec_ex.args[2])
 
-    # Runtime range `for i in a:b` -> desugar into a HUGR `while` loop!
+    # Runtime range `for i in a:b` or `for i in a:s:b` -> desugar into `while`
     if iter_val isa TupleVal && !isempty(iter_val.elems) &&
-       iter_val.elems[1] == HostVal(:__runtime_range__)
+            iter_val.elems[1] == HostVal(:__runtime_range__)
         lhs isa Symbol || _err(
             st, "Runtime `for` loop requires a simple loop variable symbol"
         )
@@ -2293,26 +2552,51 @@ function _eval_for!(st::BlockState, spec_ex, body_ex)
             st, "Invalid runtime range in `for` loop"
         )
         start_w = _lift_to_wire!(st, iter_val.elems[2]; target = HUGRInt64)
-        step_w = if length(iter_val.elems) == 4
-            _lift_to_wire!(st, iter_val.elems[3]; target = HUGRInt64)
-        else
-            emit_const!(st.builder, ConstInt(6, 1))
-        end
+        has_step = length(iter_val.elems) == 4
+        step_gv = has_step ? iter_val.elems[3] : HostVal(Int64(1))
+        step_w = _lift_to_wire!(st, step_gv; target = HUGRInt64)
         stop_w = _lift_to_wire!(st, iter_val.elems[end]; target = HUGRInt64)
 
-        idx_sym  = lhs
+        cur_sym  = gensym(:for_cur)
         stop_sym = gensym(:for_stop)
         step_sym = gensym(:for_step)
-        st.env[idx_sym]  = WireVal(start_w)
+        saved = _save_env_bindings(st.env, Symbol[lhs])
+
+        st.env[cur_sym]  = WireVal(start_w)
         st.env[stop_sym] = WireVal(stop_w)
         st.env[step_sym] = WireVal(step_w)
 
-        cond_ex = Expr(:call, :(<=), idx_sym, stop_sym)
-        step_ex = Expr(:(=), idx_sym, Expr(:call, :+, idx_sym, step_sym))
-        desugared_body = Expr(:block, body_ex, step_ex)
-        _eval_while!(st, cond_ex, desugared_body)
-        delete!(st.env, stop_sym)
-        delete!(st.env, step_sym)
+        cond_ex = if step_gv isa HostVal && step_gv.val isa Integer
+            sv = Int64(step_gv.val)
+            sv == 0 && _err(st, "`for` loop range step cannot be zero")
+            sv > 0 ?
+                Expr(:call, :(<=), cur_sym, stop_sym) :
+                Expr(:call, :(>=), cur_sym, stop_sym)
+        else
+            pos = Expr(
+                :call, :&,
+                Expr(:call, :(>), step_sym, 0),
+                Expr(:call, :(<=), cur_sym, stop_sym)
+            )
+            neg = Expr(
+                :call, :&,
+                Expr(:call, :(<), step_sym, 0),
+                Expr(:call, :(>=), cur_sym, stop_sym)
+            )
+            Expr(:call, :|, pos, neg)
+        end
+
+        bind_ex = Expr(:(=), lhs, cur_sym)
+        step_ex = Expr(:(=), cur_sym, Expr(:call, :+, cur_sym, step_sym))
+        desugared_body = Expr(:block, bind_ex, body_ex, step_ex)
+        try
+            _eval_while!(st, cond_ex, desugared_body)
+        finally
+            delete!(st.env, cur_sym)
+            delete!(st.env, stop_sym)
+            delete!(st.env, step_sym)
+            _restore_env_bindings!(st.env, saved)
+        end
         return UNIT_VAL
     end
 
@@ -2328,9 +2612,17 @@ function _eval_for!(st::BlockState, spec_ex, body_ex)
         )
     end
 
-    for item in items
-        _bind_loop_var!(st, lhs, item)
-        _eval_expr!(st, body_ex)
+    bound_syms = Symbol[]
+    _collect_binding_syms!(bound_syms, lhs)
+    saved = _save_env_bindings(st.env, bound_syms)
+    try
+        for item in items
+            _bind_loop_var!(st, lhs, item)
+            _eval_expr!(st, body_ex)
+            st.returned && break
+        end
+    finally
+        _restore_env_bindings!(st.env, saved)
     end
     return UNIT_VAL
 end
@@ -2366,17 +2658,92 @@ end
 # Main Expression Evaluator
 # ---------------------------------------------------------------------------
 
+function _always_returns(ex)::Bool
+    ex isa Expr || return false
+    if ex.head == :return
+        return true
+    elseif ex.head == :block
+        return any(_always_returns, ex.args)
+    elseif ex.head == :if || ex.head == :elseif
+        return length(ex.args) >= 3 &&
+            _always_returns(ex.args[2]) &&
+            _always_returns(ex.args[3])
+    end
+    return false
+end
+
+function _mark_source_moved!(
+            st::BlockState, src_ex, reason::String;
+            skip_sym::Union{Symbol,Nothing} = nothing
+        )
+    if src_ex isa Symbol
+        src_ex == skip_sym && return
+        gv = get(st.env, src_ex, nothing)
+        if gv isa QubitSlot || gv isa DualQubit
+            st.env[src_ex] = MovedVar(src_ex, reason)
+        elseif gv isa RegVal && startswith(reason, "unpacked")
+            for i in eachindex(gv.elems)
+                if gv.elems[i] isa QubitSlot || gv.elems[i] isa DualQubit
+                    gv.elems[i] = MovedVar(
+                        Symbol("$(src_ex)[$i]"), reason
+                    )
+                end
+            end
+        end
+    elseif src_ex isa Expr && src_ex.head == :ref && length(src_ex.args) == 2
+        base_sym = src_ex.args[1]
+        base_gv = base_sym isa Symbol ? get(st.env, base_sym, nothing) : nothing
+        if base_gv isa RegVal
+            idx_v = try
+                _eval_expr!(st, src_ex.args[2])
+            catch
+                return
+            end
+            if idx_v isa HostVal && idx_v.val isa Integer
+                ii = Int(idx_v.val)
+                if 1 <= ii <= length(base_gv.elems) &&
+                        (base_gv.elems[ii] isa QubitSlot ||
+                         base_gv.elems[ii] isa DualQubit)
+                    base_gv.elems[ii] = MovedVar(
+                        Symbol("$(base_sym)[$ii]"), reason
+                    )
+                end
+            end
+        end
+    elseif src_ex isa Expr && (src_ex.head == :tuple || src_ex.head == :vect)
+        for a in src_ex.args
+            _mark_source_moved!(st, a, reason; skip_sym = skip_sym)
+        end
+    elseif src_ex isa Expr && src_ex.head == :call &&
+            src_ex.args[1] == :dual && length(src_ex.args) == 2
+        _mark_source_moved!(st, src_ex.args[2], reason; skip_sym = skip_sym)
+    end
+end
+
 function _assign_var!(
             st::BlockState, lhs, rhs::GValue;
-            rhs_sym::Union{Symbol,Nothing} = nothing
+            rhs_ex = nothing
         )
     if lhs isa Symbol
         lhs == :_ && return rhs
-        # Linear ownership move when assigning a qubit variable (`p = q`)
-        if rhs isa QubitSlot
-            st.slot_name[rhs.slot] = string(lhs)
-            if rhs_sym !== nothing && rhs_sym != lhs
-                st.env[rhs_sym] = MovedVar(rhs_sym, "moved to `$lhs`")
+        # Linear ownership move when assigning a qubit / dual / container
+        if rhs isa QubitSlot || rhs isa DualQubit
+            if rhs isa QubitSlot
+                st.slot_name[rhs.slot] = string(lhs)
+            end
+            if rhs_ex !== nothing
+                _mark_source_moved!(
+                    st, rhs_ex, "moved to `$lhs`"; skip_sym = lhs
+                )
+            end
+        elseif (rhs isa RegVal || rhs isa TupleVal) && rhs_ex !== nothing
+            has_q = any(e -> e isa QubitSlot || e isa DualQubit, rhs.elems)
+            if has_q && rhs_ex != lhs &&
+                    !(rhs_ex isa Expr && rhs_ex.head == :call &&
+                      rhs_ex.args[1] == :qubits)
+                _mark_source_moved!(
+                    st, rhs_ex, "moved into `$lhs`"; skip_sym = lhs
+                )
             end
         end
         st.env[lhs] = rhs
@@ -2388,6 +2755,11 @@ function _assign_var!(
                 "Tuple unpacking length mismatch: expected " *
                 "$(length(lhs.args)), got $(length(rhs.elems))"
             )
+            if rhs_ex !== nothing
+                _mark_source_moved!(
+                    st, rhs_ex, "unpacked into $(lhs)"
+                )
+            end
             for (a, v) in zip(lhs.args, rhs.elems)
                 _assign_var!(st, a, v)
             end
@@ -2411,9 +2783,19 @@ function _assign_var!(
             st, "Indexed assignment requires compile-time integer index"
         )
         if arr isa RegVal
+            if (rhs isa QubitSlot || rhs isa DualQubit) && rhs_ex !== nothing
+                _mark_source_moved!(st, rhs_ex, "moved into `$(lhs)`")
+            end
             arr.elems[Int(idx.val)] = rhs
             return rhs
         elseif arr isa HostVal && rhs isa HostVal
+            if st.in_runtime_branch
+                _err(
+                    st,
+                    "Cannot mutate compile-time host array `$(lhs.args[1])` " *
+                    "inside a runtime `if`/`while` branch"
+                )
+            end
             arr.val[Int(idx.val)] = rhs.val
             return rhs
         else
@@ -2453,10 +2835,42 @@ function _eval_expr!(st::BlockState, ex)::GValue
     h = ex.head
     if h == :block
         res::GValue = UNIT_VAL
-        for stmt in ex.args
+        for (i, stmt) in enumerate(ex.args)
             if stmt isa LineNumberNode
                 st.cur_line[] = stmt
                 continue
+            end
+            # Normalize single-branch-returning `if` with trailing statements
+            # into an `if/else` so runtime early returns do not fall through.
+            if stmt isa Expr && (stmt.head == :if || stmt.head == :elseif) &&
+                    i < length(ex.args)
+                tail_stmts = ex.args[(i + 1):end]
+                has_real_tail = any(s -> !(s isa LineNumberNode), tail_stmts)
+                if has_real_tail
+                    then_ret = _always_returns(stmt.args[2])
+                    has_else = length(stmt.args) >= 3
+                    else_ret = has_else && _always_returns(stmt.args[3])
+                    tail_blk = Expr(:block, tail_stmts...)
+                    if then_ret && !has_else
+                        norm_if = Expr(
+                            :if, stmt.args[1], stmt.args[2], tail_blk
+                        )
+                        return _eval_expr!(st, norm_if)
+                    elseif then_ret && has_else && !else_ret
+                        norm_if = Expr(
+                            :if, stmt.args[1], stmt.args[2],
+                            Expr(:block, stmt.args[3], tail_blk)
+                        )
+                        return _eval_expr!(st, norm_if)
+                    elseif !then_ret && else_ret
+                        norm_if = Expr(
+                            :if, stmt.args[1],
+                            Expr(:block, stmt.args[2], tail_blk),
+                            stmt.args[3]
+                        )
+                        return _eval_expr!(st, norm_if)
+                    end
+                end
             end
             res = _eval_expr!(st, stmt)
             st.returned && return st.return_val
@@ -2466,9 +2880,8 @@ function _eval_expr!(st::BlockState, ex)::GValue
     elseif h == :(=)
         lhs = ex.args[1]
         rhs_ex = ex.args[2]
-        rhs_sym = rhs_ex isa Symbol ? rhs_ex : nothing
         rhs_val = _eval_expr!(st, rhs_ex)
-        return _assign_var!(st, lhs, rhs_val; rhs_sym = rhs_sym)
+        return _assign_var!(st, lhs, rhs_val; rhs_ex = rhs_ex)
 
     # Compound assignments: `+=`, `-=`, `*=`, `/=`, `÷=`, `%=`, `⊻=` (Sturm)
     elseif h in (
@@ -2527,16 +2940,10 @@ function _eval_expr!(st::BlockState, ex)::GValue
             lhs_val.val isa Bool || _err(st, "`&&` left operand must be Bool")
             return lhs_val.val ? _eval_expr!(st, ex.args[2]) : HostVal(false)
         end
-        rhs_ex = ex.args[2]
-        if _looks_like_bool_expr(rhs_ex)
-            return _eval_if_with_cond!(
-                st, lhs_val, rhs_ex, false; need_value = true
-            )
-        else
-            return _eval_if_with_cond!(
-                st, lhs_val, rhs_ex, nothing; need_value = false
-            )
-        end
+        return _eval_if_with_cond!(
+            st, lhs_val, ex.args[2], nothing;
+            need_value = true, short_circuit = :and
+        )
 
     elseif h == :(||)
         lhs_val = _eval_expr!(st, ex.args[1])
@@ -2545,7 +2952,8 @@ function _eval_expr!(st::BlockState, ex)::GValue
             return lhs_val.val ? HostVal(true) : _eval_expr!(st, ex.args[2])
         end
         return _eval_if_with_cond!(
-            st, lhs_val, true, ex.args[2]; need_value = true
+            st, lhs_val, nothing, ex.args[2];
+            need_value = true, short_circuit = :or
         )
 
     elseif h == :while
@@ -2574,6 +2982,43 @@ function _eval_expr!(st::BlockState, ex)::GValue
         end
         return RegVal(elems)
 
+    elseif h == :typed_vcat || h == :vcat
+        is_typed = (h == :typed_vcat)
+        T = is_typed ? _eval_expr!(st, ex.args[1]).val : nothing
+        row_args = is_typed ? ex.args[2:end] : ex.args
+        rows = Vector{Any}[]
+        for r in row_args
+            if r isa Expr && r.head == :row
+                vs = [_eval_expr!(st, a) for a in r.args]
+                all(v -> v isa HostVal, vs) || _err(
+                    st, "Matrix literals inside `@guppy` require host values"
+                )
+                push!(rows, Any[v.val for v in vs])
+            else
+                v = _eval_expr!(st, r)
+                v isa HostVal || _err(
+                    st, "Vector literals with type require host values"
+                )
+                push!(rows, Any[v.val])
+            end
+        end
+        isempty(rows) && return HostVal(is_typed ? T[] : Any[])
+        nrows = length(rows)
+        ncols = length(rows[1])
+        all(r -> length(r) == ncols, rows) || _err(
+            st, "Matrix literal rows must have equal length"
+        )
+        if ncols == 1 && !any(r -> r isa Expr && r.head == :row, row_args)
+            vec = Any[r[1] for r in rows]
+            return HostVal(is_typed ? T[x for x in vec] : vec)
+        end
+        ET = is_typed ? T : reduce(promote_type, typeof.(vcat(rows...)))
+        mat = Matrix{ET}(undef, nrows, ncols)
+        for i in 1:nrows, j in 1:ncols
+            mat[i, j] = rows[i][j]
+        end
+        return HostVal(mat)
+
     elseif h == :comprehension
         gen = ex.args[1]
         gen isa Expr && gen.head == :generator ||
@@ -2595,10 +3040,17 @@ function _eval_expr!(st::BlockState, ex)::GValue
                 "register"
             )
         end
+        bound_syms = Symbol[]
+        _collect_binding_syms!(bound_syms, lhs)
+        saved = _save_env_bindings(st.env, bound_syms)
         elems = GValue[]
-        for item in items
-            _bind_loop_var!(st, lhs, item)
-            push!(elems, _eval_expr!(st, body_ex))
+        try
+            for item in items
+                _bind_loop_var!(st, lhs, item)
+                push!(elems, _eval_expr!(st, body_ex))
+            end
+        finally
+            _restore_env_bindings!(st.env, saved)
         end
         if all(e -> e isa HostVal, elems)
             return HostVal([e.val for e in elems])
@@ -2650,27 +3102,44 @@ function _eval_expr!(st::BlockState, ex)::GValue
         return HostVal(getproperty(obj.val, fname))
 
     elseif h == :let
-        # Minimal `let x = ...; body end`
+        # Scoped `let x = ...; body end`
         binds = ex.args[1]
         body = ex.args[2]
-        if binds isa Expr && binds.head == :block
-            for b in binds.args
+        bind_list = if binds isa Expr && binds.head == :block
+            Any[b for b in binds.args if !(b isa LineNumberNode)]
+        else
+            Any[binds]
+        end
+        let_syms = Symbol[]
+        for b in bind_list
+            if b isa Expr && b.head == :(=)
+                _collect_binding_syms!(let_syms, b.args[1])
+            elseif b isa Symbol
+                push!(let_syms, b)
+            end
+        end
+        saved = _save_env_bindings(st.env, let_syms)
+        try
+            for b in bind_list
                 _eval_expr!(st, b)
             end
-        else
-            _eval_expr!(st, binds)
+            return _eval_expr!(st, body)
+        finally
+            _restore_env_bindings!(st.env, saved)
         end
-        return _eval_expr!(st, body)
 
     elseif h == :comparison
-        # Chained comparison `a < b < c` -> `(a < b) && (b < c)`
-        lhs = _eval_expr!(st, ex.args[1])
-        rhs = _eval_expr!(st, ex.args[3])
-        res = _eval_binary_op!(st, ex.args[2], lhs, rhs)
+        # Chained comparison `a < b < c`: evaluate each operand exactly once
+        prev = _eval_expr!(st, ex.args[1])
+        curr = _eval_expr!(st, ex.args[3])
+        res = _eval_binary_op!(st, ex.args[2], prev, curr)
         for i in 3:2:(length(ex.args) - 2)
-            a = _eval_expr!(st, ex.args[i])
-            b = _eval_expr!(st, ex.args[i + 2])
-            nxt = _eval_binary_op!(st, ex.args[i + 1], a, b)
+            if res isa HostVal && res.val === false
+                return HostVal(false)
+            end
+            prev = curr
+            curr = _eval_expr!(st, ex.args[i + 2])
+            nxt = _eval_binary_op!(st, ex.args[i + 1], prev, curr)
             res = _eval_binary_op!(st, :&, res, nxt)
         end
         return res
@@ -2678,23 +3147,6 @@ function _eval_expr!(st::BlockState, ex)::GValue
     else
         _err(st, "Unsupported Julia syntax in `@guppy`: Expr(:$h, ...)")
     end
-end
-
-function _looks_like_bool_expr(ex)
-    ex isa Bool && return true
-    ex isa Symbol && return true
-    if ex isa Expr
-        if ex.head == :call
-            f = ex.args[1]
-            return f in (
-                :(==), :(!=), :(<), :(<=), :(>), :(>=), :!, :&, :|, :⊻,
-                :measure, :read, :Bool, :dual_measure, :project_z
-            )
-        elseif ex.head in (:(&&), :(||), :comparison)
-            return true
-        end
-    end
-    return false
 end
 
 # ---------------------------------------------------------------------------
