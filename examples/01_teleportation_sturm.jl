@@ -1,7 +1,9 @@
-# Example 1: Quantum Teleportation — Classic Guppy vs. Sturm.jl-Inspired Julia Style
+# Example 1: Quantum Teleportation — Classic Guppy vs. Sturm.jl-Inspired Julia
+# Style
 #
-# Demonstrates mid-circuit measurement, runtime quantum control flow lowered to HUGR CFG,
-# and Sturm.jl-style reversible XOR (`⊻=`, `false ⊻ b`), `QBool`, `dual(...)`, and `&&`.
+# Demonstrates mid-circuit measurement, runtime quantum control flow lowered to
+# HUGR CFG, and Sturm.jl-style reversible XOR (`⊻=`, `false ⊻ b`), `QBool`,
+# `dual(...)`, and `&&`.
 
 using Guppy
 using Random
@@ -60,12 +62,18 @@ function main()
     pkg_a = compile(teleport_guppy, θ)
     pkg_b = compile(teleport_sturm, θ)
 
-    res_a = simulate(pkg_a; shots=2000, rng=rng)
-    res_b = simulate(pkg_b; shots=2000, rng=rng)
+    res_a = simulate(pkg_a; shots = 2000, rng = rng)
+    res_b = simulate(pkg_b; shots = 2000, rng = rng)
 
-    println("Classic Guppy style:  P(1) = ", round(mean_result(res_a, "bob"); digits=3), " (exact: 0.750)")
-    println("Sturm.jl Julia style: P(1) = ", round(mean_result(res_b, "bob"); digits=3), " (exact: 0.750)")
-    println("HUGR envelope size:   ", length(to_bytes(pkg_b)), " bytes (magic: ", String(to_bytes(pkg_b)[1:10]), ")")
+    pa = round(mean_result(res_a, "bob"); digits = 3)
+    pb = round(mean_result(res_b, "bob"); digits = 3)
+    env = to_bytes(pkg_b)
+    println("Classic Guppy style:  P(1) = ", pa, " (exact: 0.750)")
+    println("Sturm.jl Julia style: P(1) = ", pb, " (exact: 0.750)")
+    println(
+        "HUGR envelope size:   ", length(env),
+        " bytes (magic: ", String(env[1:10]), ")"
+    )
 end
 
 main()

@@ -1,29 +1,32 @@
-# Official Quantinuum tket.* HUGR extension definitions (bundled for self-contained HUGR envelopes).
-# Core HUGR standard extensions (prelude, arithmetic.*, logic, collections.array) are built into
-# every HUGR consumer (hugr-rs, tket, selene, Nexus) and only need version declarations.
+# Official Quantinuum tket.* HUGR extension definitions (bundled for
+# self-contained HUGR envelopes). Core HUGR standard extensions (prelude,
+# arithmetic.*, logic, collections.array) are built into every HUGR consumer
+# (hugr-rs, tket, selene, Nexus) and only need version declarations.
 
 const STD_EXTENSION_VERSIONS = Dict{String,String}(
-    "prelude" => "0.2.2",
-    "arithmetic.int.types" => "0.1.0",
-    "arithmetic.int" => "0.1.1",
+    "prelude"                => "0.2.2",
+    "arithmetic.int.types"   => "0.1.0",
+    "arithmetic.int"         => "0.1.1",
     "arithmetic.float.types" => "0.1.0",
-    "arithmetic.float" => "0.1.2",
+    "arithmetic.float"       => "0.1.2",
     "arithmetic.conversions" => "0.1.1",
-    "logic" => "0.1.0",
-    "collections.array" => "0.1.2",
+    "logic"                  => "0.1.0",
+    "collections.array"      => "0.1.2"
 )
 
 const BUNDLED_EXTENSION_VERSIONS = Dict{String,String}(
-    "tket.quantum" => "0.3.0",
-    "tket.rotation" => "0.2.0",
-    "tket.measurement" => "0.1.0",
-    "tket.result" => "0.2.0",
+    "tket.quantum"        => "0.3.0",
+    "tket.rotation"       => "0.2.0",
+    "tket.measurement"    => "0.1.0",
+    "tket.result"         => "0.2.0",
     "tket.qsystem.helios" => "0.6.0",
-    "tket.futures" => "0.2.0",
-    "tket.global_phase" => "0.1.0",
+    "tket.futures"        => "0.2.0",
+    "tket.global_phase"   => "0.1.0"
 )
 
-const ALL_EXTENSION_VERSIONS = merge(STD_EXTENSION_VERSIONS, BUNDLED_EXTENSION_VERSIONS)
+const ALL_EXTENSION_VERSIONS = merge(
+    STD_EXTENSION_VERSIONS, BUNDLED_EXTENSION_VERSIONS
+)
 
 const BUNDLED_EXTENSION_JSON = Dict{String,String}(
     "tket.quantum" => "{\"version\":\"0.3.0\",\"name\":\"tket.quantum\",\"types\":{},\"operations\":{\"CRz\":{\"extension\":\"tket.quantum\",\"name\":\"CRz\",\"description\":\"CRz\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Q\"},{\"t\":\"Opaque\",\"extension\":\"tket.rotation\",\"extension_version\":\"0.2.0\",\"id\":\"rotation\",\"args\":[],\"bound\":\"C\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"CX\":{\"extension\":\"tket.quantum\",\"name\":\"CX\",\"description\":\"CX\",\"misc\":{\"commutation\":[[0,\"Z\"],[1,\"X\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"CY\":{\"extension\":\"tket.quantum\",\"name\":\"CY\",\"description\":\"CY\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"CZ\":{\"extension\":\"tket.quantum\",\"name\":\"CZ\",\"description\":\"CZ\",\"misc\":{\"commutation\":[[0,\"Z\"],[1,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"H\":{\"extension\":\"tket.quantum\",\"name\":\"H\",\"description\":\"H\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Measure\":{\"extension\":\"tket.quantum\",\"name\":\"Measure\",\"description\":\"Measure\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Sum\",\"s\":\"Unit\",\"size\":2}]}},\"binary\":false,\"lower_funcs\":[]},\"MeasureFree\":{\"extension\":\"tket.quantum\",\"name\":\"MeasureFree\",\"description\":\"MeasureFree\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Opaque\",\"extension\":\"tket.measurement\",\"extension_version\":\"0.1.0\",\"id\":\"Measurement\",\"args\":[],\"bound\":\"C\"}]}},\"binary\":false,\"lower_funcs\":[]},\"QAlloc\":{\"extension\":\"tket.quantum\",\"name\":\"QAlloc\",\"description\":\"QAlloc\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"QFree\":{\"extension\":\"tket.quantum\",\"name\":\"QFree\",\"description\":\"QFree\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[]}},\"binary\":false,\"lower_funcs\":[]},\"Reset\":{\"extension\":\"tket.quantum\",\"name\":\"Reset\",\"description\":\"Reset\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Rx\":{\"extension\":\"tket.quantum\",\"name\":\"Rx\",\"description\":\"Rx\",\"misc\":{\"commutation\":[[0,\"X\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Opaque\",\"extension\":\"tket.rotation\",\"extension_version\":\"0.2.0\",\"id\":\"rotation\",\"args\":[],\"bound\":\"C\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Ry\":{\"extension\":\"tket.quantum\",\"name\":\"Ry\",\"description\":\"Ry\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Opaque\",\"extension\":\"tket.rotation\",\"extension_version\":\"0.2.0\",\"id\":\"rotation\",\"args\":[],\"bound\":\"C\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Rz\":{\"extension\":\"tket.quantum\",\"name\":\"Rz\",\"description\":\"Rz\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Opaque\",\"extension\":\"tket.rotation\",\"extension_version\":\"0.2.0\",\"id\":\"rotation\",\"args\":[],\"bound\":\"C\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"S\":{\"extension\":\"tket.quantum\",\"name\":\"S\",\"description\":\"S\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Sdg\":{\"extension\":\"tket.quantum\",\"name\":\"Sdg\",\"description\":\"Sdg\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"T\":{\"extension\":\"tket.quantum\",\"name\":\"T\",\"description\":\"T\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Tdg\":{\"extension\":\"tket.quantum\",\"name\":\"Tdg\",\"description\":\"Tdg\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Toffoli\":{\"extension\":\"tket.quantum\",\"name\":\"Toffoli\",\"description\":\"Toffoli\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"},{\"t\":\"Q\"},{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"},{\"t\":\"Q\"},{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"TryQAlloc\":{\"extension\":\"tket.quantum\",\"name\":\"TryQAlloc\",\"description\":\"TryQAlloc\",\"misc\":{\"commutation\":[]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[],\"output\":[{\"t\":\"Sum\",\"s\":\"General\",\"rows\":[[],[{\"t\":\"Q\"}]]}]}},\"binary\":false,\"lower_funcs\":[]},\"V\":{\"extension\":\"tket.quantum\",\"name\":\"V\",\"description\":\"V\",\"misc\":{\"commutation\":[[0,\"X\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Vdg\":{\"extension\":\"tket.quantum\",\"name\":\"Vdg\",\"description\":\"Vdg\",\"misc\":{\"commutation\":[[0,\"X\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"X\":{\"extension\":\"tket.quantum\",\"name\":\"X\",\"description\":\"X\",\"misc\":{\"commutation\":[[0,\"X\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Y\":{\"extension\":\"tket.quantum\",\"name\":\"Y\",\"description\":\"Y\",\"misc\":{\"commutation\":[[0,\"Y\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"Z\":{\"extension\":\"tket.quantum\",\"name\":\"Z\",\"description\":\"Z\",\"misc\":{\"commutation\":[[0,\"Z\"]]},\"signature\":{\"params\":[],\"body\":{\"t\":\"G\",\"input\":[{\"t\":\"Q\"}],\"output\":[{\"t\":\"Q\"}]}},\"binary\":false,\"lower_funcs\":[]},\"symbolic_angle\":{\"extension\":\"tket.quantum\",\"name\":\"symbolic_angle\",\"description\":\"Store a sympy expression that can be evaluated to an angle.\",\"misc\":{},\"signature\":{\"params\":[{\"tp\":\"String\"}],\"body\":{\"t\":\"G\",\"input\":[],\"output\":[{\"t\":\"Opaque\",\"extension\":\"tket.rotation\",\"extension_version\":\"0.2.0\",\"id\":\"rotation\",\"args\":[],\"bound\":\"C\"}]}},\"binary\":false,\"lower_funcs\":[]}}}",
@@ -45,16 +48,22 @@ const BUNDLED_EXTENSION_ORDER = [
     "tket.global_phase",
 ]
 
-# Extension dependencies: if an extension is used, its dependencies must also be bundled/declared.
+# Extension dependencies: if an extension is used, its dependencies must also
+# be bundled/declared.
 const EXTENSION_DEPS = Dict{String,Vector{String}}(
-    "tket.quantum" => ["tket.rotation", "tket.measurement"],
-    "tket.rotation" => ["arithmetic.float.types"],
-    "tket.measurement" => String[],
-    "tket.result" => ["collections.array", "arithmetic.int.types", "arithmetic.float.types"],
-    "tket.qsystem.helios" => ["tket.futures", "tket.measurement", "collections.array", "arithmetic.float.types"],
-    "tket.futures" => String[],
-    "tket.global_phase" => ["tket.rotation"],
-    "arithmetic.int" => ["arithmetic.int.types"],
-    "arithmetic.float" => ["arithmetic.float.types"],
-    "arithmetic.conversions" => ["arithmetic.int.types", "arithmetic.float.types"],
+    "tket.quantum"           => ["tket.rotation", "tket.measurement"],
+    "tket.rotation"          => ["arithmetic.float.types"],
+    "tket.measurement"       => String[],
+    "tket.result"            => [
+        "collections.array", "arithmetic.int.types", "arithmetic.float.types"
+    ],
+    "tket.qsystem.helios"    => [
+        "tket.futures", "tket.measurement",
+        "collections.array", "arithmetic.float.types"
+    ],
+    "tket.futures"           => String[],
+    "tket.global_phase"      => ["tket.rotation"],
+    "arithmetic.int"         => ["arithmetic.int.types"],
+    "arithmetic.float"       => ["arithmetic.float.types"],
+    "arithmetic.conversions" => ["arithmetic.int.types", "arithmetic.float.types"]
 )

@@ -33,39 +33,46 @@ struct HUGRFuncType
 end
 
 # Structural equality & hashing for HUGRType
-Base.:(==)(::HUGRQubit, ::HUGRQubit) = true
-Base.:(==)(::HUGRFloat, ::HUGRFloat) = true
-Base.:(==)(::HUGRRotation, ::HUGRRotation) = true
+Base.:(==)(::HUGRQubit, ::HUGRQubit)             = true
+Base.:(==)(::HUGRFloat, ::HUGRFloat)             = true
+Base.:(==)(::HUGRRotation, ::HUGRRotation)       = true
 Base.:(==)(::HUGRMeasurement, ::HUGRMeasurement) = true
-Base.:(==)(a::HUGRInt, b::HUGRInt) = a.log_width == b.log_width
-Base.:(==)(a::HUGRSum, b::HUGRSum) = length(a.rows) == length(b.rows) && all(a.rows[i] == b.rows[i] for i in eachindex(a.rows))
-Base.:(==)(a::HUGRFuture, b::HUGRFuture) = a.elem == b.elem
-Base.:(==)(a::HUGRArray, b::HUGRArray) = a.size == b.size && a.elem == b.elem
-Base.:(==)(a::HUGRFuncType, b::HUGRFuncType) = a.inputs == b.inputs && a.outputs == b.outputs
+Base.:(==)(a::HUGRInt, b::HUGRInt)               = a.log_width == b.log_width
+Base.:(==)(a::HUGRFuture, b::HUGRFuture)         = a.elem == b.elem
+Base.:(==)(a::HUGRArray, b::HUGRArray)           = a.size == b.size && a.elem == b.elem
 
-Base.hash(x::HUGRQubit, h::UInt) = hash(:HUGRQubit, h)
-Base.hash(x::HUGRFloat, h::UInt) = hash(:HUGRFloat, h)
-Base.hash(x::HUGRRotation, h::UInt) = hash(:HUGRRotation, h)
+function Base.:(==)(a::HUGRSum, b::HUGRSum)
+    return length(a.rows) == length(b.rows) &&
+        all(a.rows[i] == b.rows[i] for i in eachindex(a.rows))
+end
+
+function Base.:(==)(a::HUGRFuncType, b::HUGRFuncType)
+    return a.inputs == b.inputs && a.outputs == b.outputs
+end
+
+Base.hash(x::HUGRQubit, h::UInt)       = hash(:HUGRQubit, h)
+Base.hash(x::HUGRFloat, h::UInt)       = hash(:HUGRFloat, h)
+Base.hash(x::HUGRRotation, h::UInt)    = hash(:HUGRRotation, h)
 Base.hash(x::HUGRMeasurement, h::UInt) = hash(:HUGRMeasurement, h)
-Base.hash(x::HUGRInt, h::UInt) = hash((:HUGRInt, x.log_width), h)
-Base.hash(x::HUGRSum, h::UInt) = hash((:HUGRSum, x.rows), h)
-Base.hash(x::HUGRFuture, h::UInt) = hash((:HUGRFuture, x.elem), h)
-Base.hash(x::HUGRArray, h::UInt) = hash((:HUGRArray, x.size, x.elem), h)
+Base.hash(x::HUGRInt, h::UInt)         = hash((:HUGRInt, x.log_width), h)
+Base.hash(x::HUGRSum, h::UInt)         = hash((:HUGRSum, x.rows), h)
+Base.hash(x::HUGRFuture, h::UInt)      = hash((:HUGRFuture, x.elem), h)
+Base.hash(x::HUGRArray, h::UInt)       = hash((:HUGRArray, x.size, x.elem), h)
 
 """
     is_linear(ty::HUGRType) -> Bool
 
-Returns `true` if values of `ty` obey linear/affine ownership (cannot be implicitly
-copied or dropped, e.g. `HUGRQubit`, `HUGRFuture`, `HUGRArray`).
+Returns `true` if values of `ty` obey linear/affine ownership (cannot be
+implicitly copied or dropped, e.g. `HUGRQubit`, `HUGRFuture`, `HUGRArray`).
 """
-is_linear(::HUGRQubit) = true
-is_linear(::HUGRFloat) = false
-is_linear(::HUGRRotation) = false
+is_linear(::HUGRQubit)       = true
+is_linear(::HUGRFloat)       = false
+is_linear(::HUGRRotation)    = false
 is_linear(::HUGRMeasurement) = false
-is_linear(::HUGRInt) = false
-is_linear(s::HUGRSum) = any(any(is_linear, row) for row in s.rows)
-is_linear(::HUGRFuture) = true
-is_linear(::HUGRArray) = true
+is_linear(::HUGRInt)         = false
+is_linear(s::HUGRSum)        = any(any(is_linear, row) for row in s.rows)
+is_linear(::HUGRFuture)      = true
+is_linear(::HUGRArray)       = true
 
 function Base.show(io::IO, ::HUGRQubit)
     print(io, "Qubit")
@@ -138,10 +145,10 @@ struct ConstRotation <: HUGRConst
     half_turns::Float64
 end
 
-const_type(::ConstBool) = HUGRBool
+const_type(::ConstBool)      = HUGRBool
 const_type(c::ConstUnitSum) = HUGRSum([HUGRType[] for _ in 1:c.n_variants])
-const_type(c::ConstInt) = HUGRInt(c.log_width)
-const_type(::ConstFloat) = HUGRFloat()
+const_type(c::ConstInt)     = HUGRInt(c.log_width)
+const_type(::ConstFloat)    = HUGRFloat()
 const_type(::ConstRotation) = HUGRRotation()
 
 # Collect extensions required by a HUGRType

@@ -1,7 +1,8 @@
 # Example 2: Hybrid Quantum-HPC VQE (Transverse-Field Ising Model)
 #
-# Compiles parameterized @guppy ansatz circuits natively in Julia at every optimizer
-# iteration — zero Python overhead — producing Quantinuum Nexus-ready HUGR packages.
+# Compiles parameterized @guppy ansatz circuits natively in Julia at every
+# optimizer iteration — zero Python overhead — producing Quantinuum Nexus-ready
+# HUGR packages.
 
 using Guppy
 using LinearAlgebra
@@ -20,11 +21,13 @@ function exact_tfim_ground_energy(J::Float64, h::Float64)
     return minimum(eigvals(Symmetric(H)))
 end
 
-# Hardware-efficient real-amplitude VQE ansatz parameterized by host Vector{Float64}
+# Hardware-efficient real-amplitude VQE ansatz parameterized by host
+# Vector{Float64}.
 @guppy function tfim_vqe_circuit(θ::Vector{Float64}, basis::String)
     qs = qubits(2)
 
-    # Layer 1: Y rotations + CNOT entangler + Layer 2 Y rotations (exact for real TFIM ground state)
+    # Layer 1: Y rotations + CNOT entangler + Layer 2 Y rotations
+    # (exact for real TFIM ground state)
     ry(qs[1], θ[1])
     ry(qs[2], θ[2])
     qs[2] ⊻= qs[1]
@@ -40,14 +43,15 @@ end
     result("bits", measure(qs))
 end
 
-# Evaluate ⟨H⟩ via compiled HUGR packages (swap `simulate` for `QNexus.execute` on Helios!)
-function vqe_energy(θ::Vector{Float64}; shots::Int=2000, seed::Int=7)
+# Evaluate ⟨H⟩ via compiled HUGR packages
+# (swap `simulate` for `QNexus.execute` on Helios!)
+function vqe_energy(θ::Vector{Float64}; shots::Int = 2000, seed::Int = 7)
     rng = MersenneTwister(seed)
     pkg_zz = compile(tfim_vqe_circuit, θ, "ZZ")
     pkg_xx = compile(tfim_vqe_circuit, θ, "XX")
 
-    res_zz = simulate(pkg_zz; shots=shots, rng=rng)
-    res_xx = simulate(pkg_xx; shots=shots, rng=rng)
+    res_zz = simulate(pkg_zz; shots = shots, rng = rng)
+    res_xx = simulate(pkg_xx; shots = shots, rng = rng)
 
     # ⟨Z₁Z₂⟩ is the 2-qubit bitstring parity
     e_zz = z_expectation(res_zz, "bits")
@@ -73,32 +77,45 @@ end
 
 function main()
     exact_E0 = exact_tfim_ground_energy(J_COUP, H_FIELD)
-    println("Exact TFIM ground energy E₀ = ", round(exact_E0; digits=4))
+    println("Exact TFIM ground energy E₀ = ", round(exact_E0; digits = 4))
 
     # Pure-Julia parameter-shift gradient descent loop
     θ = [0.3, 0.3, 0.2, 0.2]
     lr = 0.25
     for step in 1:20
-        E = vqe_energy(θ; shots=4000, seed=100 + step)
+        E = vqe_energy(θ; shots = 4000, seed = 100 + step)
         grad = zeros(length(θ))
         for k in eachindex(θ)
-            θp = copy(θ); θp[k] += π / 2
-            θm = copy(θ); θm[k] -= π / 2
-            grad[k] = 0.5 * (vqe_energy(θp; shots=2000, seed=200 + k) -
-                             vqe_energy(θm; shots=2000, seed=300 + k))
+            θp = copy(θ)
+            θp[k] += π / 2
+            θm = copy(θ)
+            θm[k] -= π / 2
+            ep = vqe_energy(θp; shots = 2000, seed = 200 + k)
+            em = vqe_energy(θm; shots = 2000, seed = 300 + k)
+            grad[k] = 0.5 * (ep - em)
         end
         θ .-= lr .* grad
         if step == 1 || step % 5 == 0
-            println("  step $(lpad(step, 2)): E = $(round(E; digits=4))")
+            println("  step $(lpad(step, 2)): E = $(round(E; digits = 4))")
         end
     end
-    final_E = vqe_energy(θ; shots=8000, seed=999)
-    println("Final VQE energy = ", round(final_E; digits=4), " (exact: ", round(exact_E0; digits=4), ")")
+    final_E = vqe_energy(θ; shots = 8000, seed = 999)
+    println(
+        "Final VQE energy = ", round(final_E; digits = 4),
+        " (exact: ", round(exact_E0; digits = 4), ")"
+    )
 
     # Show Nexus-ready payload for the optimal circuit
     opt_pkg = compile(tfim_vqe_circuit, θ, "ZZ")
-    payload = nexus_upload_payload(opt_pkg; name="tfim_vqe_opt", project_id="00000000-0000-0000-0000-000000000000")
-    println("Ready for QNexus POST /api/hugr/v1beta2: base64 length = ", length(payload["data"]["attributes"]["contents"]))
+    payload = nexus_upload_payload(
+        opt_pkg;
+        name       = "tfim_vqe_opt",
+        project_id = "00000000-0000-0000-0000-000000000000"
+    )
+    b64_len = length(payload["data"]["attributes"]["contents"])
+    println(
+        "Ready for QNexus POST /api/hugr/v1beta2: base64 length = ", b64_len
+    )
 end
 
 main()

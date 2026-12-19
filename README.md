@@ -41,7 +41,7 @@ end
 pkg = compile(bell)
 
 # Simulate locally in pure Julia (executes the compiled HUGR IR)
-res = simulate(pkg; shots=1000)
+res = simulate(pkg; shots = 1000)
 println(bitstring_counts(res, ["c0", "c1"]))
 
 # Serialize to standard HUGR envelope (bytes, string, Base64, or .hugr file)
@@ -70,7 +70,7 @@ write_hugr("bell.hugr", pkg)
 end
 
 pkg = compile(teleport, 2π / 3)
-res = simulate(pkg; shots=2000)
+res = simulate(pkg; shots = 2000)
 println("P(1) = ", mean_result(res, "bob")) # ≈ 0.75
 ```
 
@@ -123,9 +123,9 @@ pkg = compile(bell)
 # Construct the exact JSON:API payload for `POST https://nexus.quantinuum.com/api/hugr/v1beta2`
 payload = nexus_upload_payload(
     pkg;
-    name="bell_v1",
-    project_id="<nexus-project-uuid>",
-    description="Compiled natively with Guppy.jl",
+    name        = "bell_v1",
+    project_id  = "<nexus-project-uuid>",
+    description = "Compiled natively with Guppy.jl"
 )
 # `payload["data"]["attributes"]["contents"]` is `to_base64(pkg)`.
 ```

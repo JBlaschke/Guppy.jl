@@ -1,14 +1,15 @@
 # Official HUGR Envelope Serialization (S_EXPRESSION_WITH_EXTS, format byte 41)
-# Wire-compatible with hugr-rs, Python hugr, tket, selene-hugr-qis-compiler, and Quantinuum Nexus.
+# Wire-compatible with hugr-rs, Python hugr, tket, selene-hugr-qis-compiler,
+# and Quantinuum Nexus.
 
-const HUGR_MAGIC = Vector{UInt8}(codeunits("HUGRiHJv"))
-const ENVELOPE_FORMAT_MODEL = UInt8(1)
+const HUGR_MAGIC                     = Vector{UInt8}(codeunits("HUGRiHJv"))
+const ENVELOPE_FORMAT_MODEL          = UInt8(1)
 const ENVELOPE_FORMAT_MODEL_WITH_EXTS = UInt8(2)
-const ENVELOPE_FORMAT_SEXP = UInt8(40)
+const ENVELOPE_FORMAT_SEXP           = UInt8(40)
 const ENVELOPE_FORMAT_SEXP_WITH_EXTS = UInt8(41) # ')' in ASCII
-const ENVELOPE_FORMAT_JSON = UInt8(63)           # '?' in ASCII
-const ENVELOPE_FLAGS_DEFAULT = UInt8(0x40)       # '@' in ASCII (uncompressed)
-const ENVELOPE_FLAGS_ZSTD = UInt8(0x41)          # 'A' in ASCII (zstd-compressed)
+const ENVELOPE_FORMAT_JSON           = UInt8(63) # '?' in ASCII
+const ENVELOPE_FLAGS_DEFAULT         = UInt8(0x40) # '@' in ASCII (uncompressed)
+const ENVELOPE_FLAGS_ZSTD            = UInt8(0x41) # 'A' in ASCII (zstd-compressed)
 
 # Minimal JSON string escaper (zero external dependencies)
 function _json_escape(io::IO, s::AbstractString)
@@ -25,7 +26,7 @@ function _json_escape(io::IO, s::AbstractString)
         elseif c == '\t'
             write(io, "\\t")
         elseif codepoint(c) < 0x20
-            write(io, "\\u", lpad(string(codepoint(c); base=16), 4, '0'))
+            write(io, "\\u", lpad(string(codepoint(c); base = 16), 4, '0'))
         else
             write(io, c)
         end
@@ -39,9 +40,12 @@ function _json_string(s::AbstractString)
     return String(take!(buf))
 end
 
-# Format Float64 so it ALWAYS parses as a floating-point literal in both JSON and HUGR S-expressions
+# Format Float64 so it ALWAYS parses as a floating-point literal in both JSON
+# and HUGR S-expressions.
 function _format_float(x::Float64)
-    isfinite(x) || error("Non-finite Float64 constant ($x) cannot be serialized to HUGR")
+    if !isfinite(x)
+        error("Non-finite Float64 constant ($x) cannot be serialized to HUGR")
+    end
     # Normalize -0.0 to 0.0 to avoid surprises
     val = x == 0.0 ? 0.0 : x
     s = string(val)
@@ -51,14 +55,17 @@ function _format_float(x::Float64)
     return s
 end
 
-# Format signed Int64 as two's-complement unsigned 64-bit integer for arithmetic.int.const
+# Format signed Int64 as two's-complement unsigned 64-bit integer for
+# arithmetic.int.const.
 function _format_int_unsigned(log_width::Int, val::Int64)
     bits = 1 << log_width
     if bits == 64
         return string(reinterpret(UInt64, val))
     else
         half = Int64(1) << (bits - 1)
-        (val >= -half && val < half) || error("Int value $val out of range for $bits-bit signed integer")
+        if val < -half || val >= half
+            error("Int value $val out of range for $bits-bit signed integer")
+        end
         u = val < 0 ? (UInt64(1) << bits) + reinterpret(UInt64, val) : UInt64(val)
         return string(u)
     end
@@ -121,7 +128,9 @@ function _emit_type_list(io::IO, tys::Vector{HUGRType})
     write(io, ']')
 end
 
-function _emit_fn_sig(io::IO, in_types::Vector{HUGRType}, out_types::Vector{HUGRType})
+function _emit_fn_sig(
+            io::IO, in_types::Vector{HUGRType}, out_types::Vector{HUGRType}
+        )
     write(io, "(core.fn ")
     _emit_type_list(io, in_types)
     write(io, ' ')
@@ -174,7 +183,8 @@ function _emit_const_term(io::IO, c::ConstUnitSum)
 end
 
 function _emit_const_term(io::IO, c::ConstInt)
-    print(io, "(arithmetic.int.const ", c.log_width, ' ', _format_int_unsigned(c.log_width, c.value), ')')
+    unsigned = _format_int_unsigned(c.log_width, c.value)
+    print(io, "(arithmetic.int.const ", c.log_width, ' ', unsigned, ')')
 end
 
 function _emit_const_term(io::IO, c::ConstFloat)
@@ -183,7 +193,8 @@ end
 
 function _emit_const_term(io::IO, c::ConstRotation)
     v = ALL_EXTENSION_VERSIONS["tket.rotation"]
-    inner_json = "{\"c\":\"ConstRotation\",\"v\":{\"half_turns\":" * _format_float(c.half_turns) * "}}"
+    ht = _format_float(c.half_turns)
+    inner_json = "{\"c\":\"ConstRotation\",\"v\":{\"half_turns\":" * ht * "}}"
     write(io, "(compat.const_json tket.rotation.rotation@", v, ' ')
     _json_escape(io, inner_json)
     write(io, ')')
@@ -195,7 +206,10 @@ function _emit_indent(io::IO, depth::Int)
     end
 end
 
-function _emit_dfg(io::IO, dfg::DFGRegion, depth::Int; omit_empty_ports::Bool=false)
+function _emit_dfg(
+            io::IO, dfg::DFGRegion, depth::Int;
+            omit_empty_ports::Bool = false
+        )
     _emit_indent(io, depth)
     write(io, "(dfg")
     if !(omit_empty_ports && isempty(dfg.inputs) && isempty(dfg.outputs))
@@ -367,22 +381,25 @@ function _emit_func(io::IO, f::FuncDefn)
         _json_escape(io, f.title)
         write(io, "))\n")
     end
-    _emit_dfg(io, f.body, 1; omit_empty_ports=true)
+    _emit_dfg(io, f.body, 1; omit_empty_ports = true)
     write(io, ")\n")
 end
 
 """
     to_sexp(pkg::HUGRPackage) -> String
 
-Serialize only the `hugr-model` S-expression body of `pkg` (without envelope header or bundled extension JSON).
-Useful for debugging and inspecting compiled HUGR IR.
+Serialize only the `hugr-model` S-expression body of `pkg` (without envelope
+header or bundled extension JSON). Useful for debugging and inspecting compiled
+HUGR IR.
 """
 function to_sexp(pkg::HUGRPackage)
     used_exts = collect_used_extensions(pkg)
     io = IOBuffer()
     write(io, "(hugr 0)\n\n(mod)\n\n")
 
-    gen_json = "{\"name\":" * _json_string(pkg.generator_name) * ",\"version\":" * _json_string(pkg.generator_version) * "}"
+    gen_name = _json_string(pkg.generator_name)
+    gen_ver  = _json_string(pkg.generator_version)
+    gen_json = "{\"name\":" * gen_name * ",\"version\":" * gen_ver * "}"
     write(io, "(meta (compat.meta_json \"core.generator\" ")
     _json_escape(io, gen_json)
     write(io, "))\n\n")
@@ -417,12 +434,13 @@ function to_sexp(pkg::HUGRPackage)
 end
 
 """
-    to_str(pkg::HUGRPackage; validate_pkg::Bool=true) -> String
+    to_str(pkg::HUGRPackage; validate_pkg::Bool = true) -> String
 
-Serialize `pkg` to a standard ASCII HUGR envelope string (`EnvelopeFormat.S_EXPRESSION_WITH_EXTS`,
-header `HUGRiHJv)@`). Readable natively by `hugr-rs`, Python `hugr`, `tket`, `selene`, and Quantinuum Nexus.
+Serialize `pkg` to a standard ASCII HUGR envelope string
+(`EnvelopeFormat.S_EXPRESSION_WITH_EXTS`, header `HUGRiHJv)@`). Readable
+natively by `hugr-rs`, Python `hugr`, `tket`, `selene`, and Quantinuum Nexus.
 """
-function to_str(pkg::HUGRPackage; validate_pkg::Bool=true)
+function to_str(pkg::HUGRPackage; validate_pkg::Bool = true)
     validate_pkg && validate(pkg)
     used_exts = collect_used_extensions(pkg)
 
@@ -432,7 +450,7 @@ function to_str(pkg::HUGRPackage; validate_pkg::Bool=true)
     write(io, ENVELOPE_FORMAT_SEXP_WITH_EXTS)
     write(io, ENVELOPE_FLAGS_DEFAULT)
 
-    # JSON array of bundled non-core extensions actually referenced by this package
+    # JSON array of bundled non-core extensions referenced by this package
     write(io, '[')
     first = true
     for ext_name in BUNDLED_EXTENSION_ORDER
@@ -450,31 +468,36 @@ function to_str(pkg::HUGRPackage; validate_pkg::Bool=true)
 end
 
 """
-    to_bytes(pkg::HUGRPackage; validate_pkg::Bool=true) -> Vector{UInt8}
+    to_bytes(pkg::HUGRPackage; validate_pkg::Bool = true) -> Vector{UInt8}
 
-Serialize `pkg` to a standard HUGR envelope byte vector (`Vector{UInt8}`), ready for
-writing to disk or Base64-encoding for Quantinuum Nexus (`POST /api/hugr/v1beta2`).
+Serialize `pkg` to a standard HUGR envelope byte vector (`Vector{UInt8}`),
+ready for writing to disk or Base64-encoding for Quantinuum Nexus
+(`POST /api/hugr/v1beta2`).
 """
-function to_bytes(pkg::HUGRPackage; validate_pkg::Bool=true)
+function to_bytes(pkg::HUGRPackage; validate_pkg::Bool = true)
     return Vector{UInt8}(codeunits(to_str(pkg; validate_pkg)))
 end
 
 """
-    to_base64(pkg::HUGRPackage; validate_pkg::Bool=true) -> String
+    to_base64(pkg::HUGRPackage; validate_pkg::Bool = true) -> String
 
-Serialize `pkg` to a Base64-encoded HUGR envelope string — the exact `data.attributes.contents`
-field accepted by Quantinuum Nexus (`POST /api/hugr/v1beta2`).
+Serialize `pkg` to a Base64-encoded HUGR envelope string — the exact
+`data.attributes.contents` field accepted by Quantinuum Nexus
+(`POST /api/hugr/v1beta2`).
 """
-function to_base64(pkg::HUGRPackage; validate_pkg::Bool=true)
+function to_base64(pkg::HUGRPackage; validate_pkg::Bool = true)
     return base64encode(to_bytes(pkg; validate_pkg))
 end
 
 """
-    write_hugr(path::AbstractString, pkg::HUGRPackage; validate_pkg::Bool=true)
+    write_hugr(path::AbstractString, pkg::HUGRPackage; validate_pkg::Bool = true)
 
 Write `pkg` as a HUGR envelope file to `path` (conventionally `.hugr`).
 """
-function write_hugr(path::AbstractString, pkg::HUGRPackage; validate_pkg::Bool=true)
+function write_hugr(
+            path::AbstractString, pkg::HUGRPackage;
+            validate_pkg::Bool = true
+        )
     bytes = to_bytes(pkg; validate_pkg)
     open(path, "w") do io
         write(io, bytes)
@@ -488,30 +511,36 @@ end
 Parse and validate the 10-byte HUGR envelope header, returning `(format, zstd)`.
 """
 function read_hugr_header(data::AbstractVector{UInt8})
-    length(data) >= 10 || error("Invalid HUGR envelope: expected at least 10 bytes, got $(length(data))")
+    if length(data) < 10
+        error(
+            "Invalid HUGR envelope: expected at least 10 bytes, " *
+            "got $(length(data))"
+        )
+    end
     data[1:8] == HUGR_MAGIC || error("Invalid HUGR envelope magic header")
-    fmt = data[9]
+    fmt   = data[9]
     flags = data[10]
-    zstd = (flags & 0x01) != 0
-    return (format=fmt, zstd=zstd)
+    zstd  = (flags & 0x01) != 0
+    return (format = fmt, zstd = zstd)
 end
 
 """
-    nexus_upload_payload(pkg::HUGRPackage; name, project_id, description=nothing, properties=nothing) -> Dict{String,Any}
+    nexus_upload_payload(pkg::HUGRPackage; name, project_id, ...) -> Dict
 
 Construct the exact JSON:API request body expected by Quantinuum Nexus
-`POST /api/hugr/v1beta2` for uploading a compiled HUGR program (designed for `QNexus.jl`).
+`POST /api/hugr/v1beta2` for uploading a compiled HUGR program (designed for
+`QNexus.jl`).
 """
 function nexus_upload_payload(
-    pkg::HUGRPackage;
-    name::AbstractString,
-    project_id::AbstractString,
-    description::Union{AbstractString,Nothing}=nothing,
-    properties::Union{Dict{String,<:Any},Nothing}=nothing,
-)
+            pkg::HUGRPackage;
+            name::AbstractString,
+            project_id::AbstractString,
+            description::Union{AbstractString,Nothing} = nothing,
+            properties::Union{Dict{String,<:Any},Nothing} = nothing
+        )
     attributes = Dict{String,Any}(
         "contents" => to_base64(pkg),
-        "name" => String(name),
+        "name"     => String(name)
     )
     if description !== nothing
         attributes["description"] = String(description)
@@ -525,12 +554,12 @@ function nexus_upload_payload(
             "relationships" => Dict{String,Any}(
                 "project" => Dict{String,Any}(
                     "data" => Dict{String,Any}(
-                        "id" => String(project_id),
-                        "type" => "project",
-                    ),
-                ),
+                        "id"   => String(project_id),
+                        "type" => "project"
+                    )
+                )
             ),
-            "type" => "hugr",
-        ),
+            "type" => "hugr"
+        )
     )
 end

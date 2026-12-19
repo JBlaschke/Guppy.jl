@@ -44,8 +44,14 @@ mutable struct DFGRegion
     order_edges::Vector{Tuple{Int,Int}}
 end
 
-function DFGRegion(in_types::Vector{HUGRType}, out_types::Vector{HUGRType}, inputs::Vector{Wire})
-    DFGRegion(inputs, Wire[], in_types, out_types, DFGNode[], nothing, nothing, Tuple{Int,Int}[])
+function DFGRegion(
+            in_types::Vector{HUGRType}, out_types::Vector{HUGRType},
+            inputs::Vector{Wire}
+        )
+    return DFGRegion(
+        inputs, Wire[], in_types, out_types,
+        DFGNode[], nothing, nothing, Tuple{Int,Int}[]
+    )
 end
 
 mutable struct BasicBlock
@@ -88,16 +94,24 @@ struct HUGRPackage
     generator_version::String
 end
 
-function HUGRPackage(mod::HUGRModule; generator_name::String="Guppy.jl", generator_version::String="0.1.0")
-    HUGRPackage(mod, generator_name, generator_version)
+function HUGRPackage(
+            mod::HUGRModule;
+            generator_name::String    = "Guppy.jl",
+            generator_version::String = "0.1.0"
+        )
+    return HUGRPackage(mod, generator_name, generator_version)
 end
 
 function Base.show(io::IO, pkg::HUGRPackage)
     n_funcs = length(pkg.mod.functions)
-    ep = findfirst(f -> f.entrypoint, pkg.mod.functions)
+    ep      = findfirst(f -> f.entrypoint, pkg.mod.functions)
     ep_name = ep === nothing ? "<none>" : pkg.mod.functions[ep].sym
-    n_ops = sum(count_ops(f.body) for f in pkg.mod.functions; init=0)
-    print(io, "HUGRPackage(module=$(repr(pkg.mod.name)), entrypoint=$(repr(ep_name)), functions=$n_funcs, ops=$n_ops)")
+    n_ops   = sum(count_ops(f.body) for f in pkg.mod.functions; init = 0)
+    print(
+        io,
+        "HUGRPackage(module=$(repr(pkg.mod.name)), " *
+        "entrypoint=$(repr(ep_name)), functions=$n_funcs, ops=$n_ops)"
+    )
 end
 
 function count_ops(dfg::DFGRegion)
@@ -231,8 +245,9 @@ end
 """
     DFGBuilder
 
-Low-level builder for constructing a `DFGRegion` with automatic order-edge threading
-for side-effecting operations (qubit allocation, measurement, results, calls, CFGs).
+Low-level builder for constructing a `DFGRegion` with automatic order-edge
+threading for side-effecting operations (qubit allocation, measurement, results,
+calls, CFGs).
 """
 mutable struct DFGBuilder
     alloc::WireAllocator
@@ -240,7 +255,10 @@ mutable struct DFGBuilder
     last_order_key::Union{Int,Nothing}
 end
 
-function DFGBuilder(alloc::WireAllocator, in_types::Vector{HUGRType}, out_types::Vector{HUGRType})
+function DFGBuilder(
+            alloc::WireAllocator,
+            in_types::Vector{HUGRType}, out_types::Vector{HUGRType}
+        )
     inputs = Wire[fresh_wire!(alloc, t) for t in in_types]
     dfg = DFGRegion(in_types, out_types, inputs)
     return DFGBuilder(alloc, dfg, nothing)
@@ -259,18 +277,17 @@ function _attach_order!(b::DFGBuilder)
 end
 
 function emit_ext!(
-    b::DFGBuilder,
-    extension::String,
-    name::String,
-    inputs::Vector{Wire},
-    out_types::Vector{HUGRType};
-    args::Vector{TypeArg}=TypeArg[],
-    ordered::Bool=false,
-)
+            b::DFGBuilder, extension::String, name::String,
+            inputs::Vector{Wire}, out_types::Vector{HUGRType};
+            args::Vector{TypeArg} = TypeArg[],
+            ordered::Bool         = false
+        )
     in_types = HUGRType[w.ty for w in inputs]
-    outputs = Wire[fresh_wire!(b.alloc, t) for t in out_types]
-    ok = ordered ? _attach_order!(b) : nothing
-    push!(b.dfg.nodes, ExtOpNode(extension, name, args, inputs, outputs, in_types, out_types, ok))
+    outputs  = Wire[fresh_wire!(b.alloc, t) for t in out_types]
+    ok       = ordered ? _attach_order!(b) : nothing
+    push!(b.dfg.nodes, ExtOpNode(
+        extension, name, args, inputs, outputs, in_types, out_types, ok
+    ))
     return outputs
 end
 
@@ -281,38 +298,39 @@ function emit_const!(b::DFGBuilder, val::HUGRConst)
 end
 
 function emit_call!(
-    b::DFGBuilder,
-    func_sym::String,
-    inputs::Vector{Wire},
-    out_types::Vector{HUGRType};
-    ordered::Bool=true,
-)
+            b::DFGBuilder, func_sym::String,
+            inputs::Vector{Wire}, out_types::Vector{HUGRType};
+            ordered::Bool = true
+        )
     in_types = HUGRType[w.ty for w in inputs]
-    outputs = Wire[fresh_wire!(b.alloc, t) for t in out_types]
-    ok = ordered ? _attach_order!(b) : nothing
-    push!(b.dfg.nodes, CallNode(func_sym, inputs, outputs, in_types, out_types, ok))
+    outputs  = Wire[fresh_wire!(b.alloc, t) for t in out_types]
+    ok       = ordered ? _attach_order!(b) : nothing
+    push!(b.dfg.nodes, CallNode(
+        func_sym, inputs, outputs, in_types, out_types, ok
+    ))
     return outputs
 end
 
 function emit_cfg!(
-    b::DFGBuilder,
-    inputs::Vector{Wire},
-    out_types::Vector{HUGRType},
-    entry_ctrl::Int,
-    exit_ctrl::Int,
-    blocks::Vector{BasicBlock};
-    ordered::Bool=true,
-)
+            b::DFGBuilder, inputs::Vector{Wire}, out_types::Vector{HUGRType},
+            entry_ctrl::Int, exit_ctrl::Int, blocks::Vector{BasicBlock};
+            ordered::Bool = true
+        )
     in_types = HUGRType[w.ty for w in inputs]
-    outputs = Wire[fresh_wire!(b.alloc, t) for t in out_types]
-    ok = ordered ? _attach_order!(b) : nothing
-    push!(b.dfg.nodes, CFGNode(inputs, outputs, in_types, out_types, entry_ctrl, exit_ctrl, blocks, ok))
+    outputs  = Wire[fresh_wire!(b.alloc, t) for t in out_types]
+    ok       = ordered ? _attach_order!(b) : nothing
+    push!(b.dfg.nodes, CFGNode(
+        inputs, outputs, in_types, out_types,
+        entry_ctrl, exit_ctrl, blocks, ok
+    ))
     return outputs
 end
 
 function finish_dfg!(b::DFGBuilder, outputs::Vector{Wire})
     if length(outputs) != length(b.dfg.out_types)
-        error("DFG output arity mismatch: expected $(length(b.dfg.out_types)), got $(length(outputs))")
+        n_exp = length(b.dfg.out_types)
+        n_got = length(outputs)
+        error("DFG output arity mismatch: expected $n_exp, got $n_got")
     end
     for (i, (w, expected)) in enumerate(zip(outputs, b.dfg.out_types))
         if w.ty != expected
@@ -335,7 +353,10 @@ end
 struct HUGRValidationError <: Exception
     msg::String
 end
-Base.showerror(io::IO, e::HUGRValidationError) = print(io, "HUGRValidationError: ", e.msg)
+
+function Base.showerror(io::IO, e::HUGRValidationError)
+    print(io, "HUGRValidationError: ", e.msg)
+end
 
 """
     validate(pkg::HUGRPackage) -> Bool
@@ -343,14 +364,17 @@ Base.showerror(io::IO, e::HUGRValidationError) = print(io, "HUGRValidationError:
 Validate a `HUGRPackage`: checks entrypoint existence, function call signatures,
 wire scoping, port type consistency, strict linearity of linear types (`Qubit`,
 `Future`, `Array` — every produced linear wire must be consumed exactly once),
-and CFG block connectivity and signature matching. Throws `HUGRValidationError` on failure.
+and CFG block connectivity and signature matching. Throws `HUGRValidationError`
+on failure.
 """
 function validate(pkg::HUGRPackage)
     funcs = Dict{String,FuncDefn}()
     ep_count = 0
     for f in pkg.mod.functions
         if haskey(funcs, f.sym)
-            throw(HUGRValidationError("Duplicate function symbol $(repr(f.sym))"))
+            throw(HUGRValidationError(
+                "Duplicate function symbol $(repr(f.sym))"
+            ))
         end
         funcs[f.sym] = f
         if f.entrypoint
@@ -358,7 +382,9 @@ function validate(pkg::HUGRPackage)
         end
     end
     if ep_count != 1
-        throw(HUGRValidationError("Module must have exactly 1 entrypoint function, found $ep_count"))
+        throw(HUGRValidationError(
+            "Module must have exactly 1 entrypoint function, found $ep_count"
+        ))
     end
     for f in pkg.mod.functions
         _validate_dfg(f.body, funcs, "function $(f.sym)")
@@ -366,116 +392,247 @@ function validate(pkg::HUGRPackage)
     return true
 end
 
-function _validate_dfg(dfg::DFGRegion, funcs::Dict{String,FuncDefn}, ctx::String)
+function _validate_dfg(
+            dfg::DFGRegion, funcs::Dict{String,FuncDefn}, ctx::String
+        )
     defined = Dict{Int,HUGRType}()
     uses = Dict{Int,Int}()
 
     if length(dfg.inputs) != length(dfg.in_types)
-        throw(HUGRValidationError("$ctx: input wire count ($(length(dfg.inputs))) != input type count ($(length(dfg.in_types)))"))
+        n_w = length(dfg.inputs)
+        n_t = length(dfg.in_types)
+        throw(HUGRValidationError(
+            "$ctx: input wire count ($n_w) != input type count ($n_t)"
+        ))
     end
     for (w, t) in zip(dfg.inputs, dfg.in_types)
-        w.ty == t || throw(HUGRValidationError("$ctx: input wire %_$(w.id) has type $(w.ty), expected $t"))
-        haskey(defined, w.id) && throw(HUGRValidationError("$ctx: duplicate wire definition %_$(w.id)"))
+        if w.ty != t
+            throw(HUGRValidationError(
+                "$ctx: input wire %_$(w.id) has type $(w.ty), expected $t"
+            ))
+        end
+        if haskey(defined, w.id)
+            throw(HUGRValidationError(
+                "$ctx: duplicate wire definition %_$(w.id)"
+            ))
+        end
         defined[w.id] = t
         uses[w.id] = 0
     end
 
     for (idx, node) in enumerate(dfg.nodes)
         if node isa ExtOpNode
-            _validate_inputs(node.inputs, node.in_types, defined, uses, "$ctx op $(node.extension).$(node.name)")
-            _register_outputs(node.outputs, node.out_types, defined, uses, "$ctx op $(node.extension).$(node.name)")
+            op_ctx = "$ctx op $(node.extension).$(node.name)"
+            _validate_inputs(node.inputs, node.in_types, defined, uses, op_ctx)
+            _register_outputs(
+                node.outputs, node.out_types, defined, uses, op_ctx
+            )
         elseif node isa LoadConstNode
             ct = const_type(node.value)
-            _register_outputs(Wire[node.output], HUGRType[ct], defined, uses, "$ctx LoadConst")
+            _register_outputs(
+                Wire[node.output], HUGRType[ct],
+                defined, uses, "$ctx LoadConst"
+            )
         elseif node isa CallNode
-            haskey(funcs, node.func_sym) || throw(HUGRValidationError("$ctx: Call to undefined function $(repr(node.func_sym))"))
+            if !haskey(funcs, node.func_sym)
+                throw(HUGRValidationError(
+                    "$ctx: Call to undefined function $(repr(node.func_sym))"
+                ))
+            end
             callee = funcs[node.func_sym]
-            node.in_types == callee.in_types || throw(HUGRValidationError("$ctx: Call $(node.func_sym) input types $(node.in_types) != callee $(callee.in_types)"))
-            node.out_types == callee.out_types || throw(HUGRValidationError("$ctx: Call $(node.func_sym) output types $(node.out_types) != callee $(callee.out_types)"))
-            _validate_inputs(node.inputs, node.in_types, defined, uses, "$ctx Call $(node.func_sym)")
-            _register_outputs(node.outputs, node.out_types, defined, uses, "$ctx Call $(node.func_sym)")
+            if node.in_types != callee.in_types
+                throw(HUGRValidationError(
+                    "$ctx: Call $(node.func_sym) input types " *
+                    "$(node.in_types) != callee $(callee.in_types)"
+                ))
+            end
+            if node.out_types != callee.out_types
+                throw(HUGRValidationError(
+                    "$ctx: Call $(node.func_sym) output types " *
+                    "$(node.out_types) != callee $(callee.out_types)"
+                ))
+            end
+            call_ctx = "$ctx Call $(node.func_sym)"
+            _validate_inputs(
+                node.inputs, node.in_types, defined, uses, call_ctx
+            )
+            _register_outputs(
+                node.outputs, node.out_types, defined, uses, call_ctx
+            )
         elseif node isa CFGNode
-            _validate_inputs(node.inputs, node.in_types, defined, uses, "$ctx CFG")
+            _validate_inputs(
+                node.inputs, node.in_types, defined, uses, "$ctx CFG"
+            )
             _validate_cfg(node, funcs, "$ctx CFG#$idx")
-            _register_outputs(node.outputs, node.out_types, defined, uses, "$ctx CFG")
+            _register_outputs(
+                node.outputs, node.out_types, defined, uses, "$ctx CFG"
+            )
         end
     end
 
-    _validate_inputs(dfg.outputs, dfg.out_types, defined, uses, "$ctx DFG output")
+    _validate_inputs(
+        dfg.outputs, dfg.out_types, defined, uses, "$ctx DFG output"
+    )
 
-    # Enforce strict linearity: every linear wire in this DFG must be used EXACTLY once.
+    # Enforce strict linearity: every linear wire in this DFG must be used
+    # EXACTLY once.
     for (wid, ty) in defined
         if is_linear(ty)
             u = uses[wid]
             if u == 0
-                throw(HUGRValidationError("$ctx: linear wire %_$wid of type $ty was never consumed (leaked)"))
+                throw(HUGRValidationError(
+                    "$ctx: linear wire %_$wid of type $ty was never " *
+                    "consumed (leaked)"
+                ))
             elseif u > 1
-                throw(HUGRValidationError("$ctx: linear wire %_$wid of type $ty was used $u times (no-cloning violation)"))
+                throw(HUGRValidationError(
+                    "$ctx: linear wire %_$wid of type $ty was used $u times " *
+                    "(no-cloning violation)"
+                ))
             end
         end
     end
 end
 
 function _validate_inputs(
-    wires::Vector{Wire},
-    expected::Vector{HUGRType},
-    defined::Dict{Int,HUGRType},
-    uses::Dict{Int,Int},
-    ctx::String,
-)
-    length(wires) == length(expected) || throw(HUGRValidationError("$ctx: expected $(length(expected)) inputs, got $(length(wires))"))
+            wires::Vector{Wire}, expected::Vector{HUGRType},
+            defined::Dict{Int,HUGRType}, uses::Dict{Int,Int}, ctx::String
+        )
+    if length(wires) != length(expected)
+        n_exp = length(expected)
+        n_got = length(wires)
+        throw(HUGRValidationError(
+            "$ctx: expected $n_exp inputs, got $n_got"
+        ))
+    end
     for (i, (w, t)) in enumerate(zip(wires, expected))
-        haskey(defined, w.id) || throw(HUGRValidationError("$ctx: input $i references undefined wire %_$(w.id)"))
-        defined[w.id] == t || throw(HUGRValidationError("$ctx: input $i wire %_$(w.id) has type $(defined[w.id]), expected $t"))
+        if !haskey(defined, w.id)
+            throw(HUGRValidationError(
+                "$ctx: input $i references undefined wire %_$(w.id)"
+            ))
+        end
+        if defined[w.id] != t
+            throw(HUGRValidationError(
+                "$ctx: input $i wire %_$(w.id) has type $(defined[w.id]), " *
+                "expected $t"
+            ))
+        end
         uses[w.id] += 1
     end
 end
 
 function _register_outputs(
-    wires::Vector{Wire},
-    expected::Vector{HUGRType},
-    defined::Dict{Int,HUGRType},
-    uses::Dict{Int,Int},
-    ctx::String,
-)
-    length(wires) == length(expected) || throw(HUGRValidationError("$ctx: expected $(length(expected)) outputs, got $(length(wires))"))
+            wires::Vector{Wire}, expected::Vector{HUGRType},
+            defined::Dict{Int,HUGRType}, uses::Dict{Int,Int}, ctx::String
+        )
+    if length(wires) != length(expected)
+        n_exp = length(expected)
+        n_got = length(wires)
+        throw(HUGRValidationError(
+            "$ctx: expected $n_exp outputs, got $n_got"
+        ))
+    end
     for (i, (w, t)) in enumerate(zip(wires, expected))
-        w.ty == t || throw(HUGRValidationError("$ctx: output $i wire %_$(w.id) has type $(w.ty), expected $t"))
-        haskey(defined, w.id) && throw(HUGRValidationError("$ctx: duplicate wire definition %_$(w.id)"))
+        if w.ty != t
+            throw(HUGRValidationError(
+                "$ctx: output $i wire %_$(w.id) has type $(w.ty), expected $t"
+            ))
+        end
+        if haskey(defined, w.id)
+            throw(HUGRValidationError(
+                "$ctx: duplicate wire definition %_$(w.id)"
+            ))
+        end
         defined[w.id] = t
         uses[w.id] = 0
     end
 end
 
-function _validate_cfg(cfg::CFGNode, funcs::Dict{String,FuncDefn}, ctx::String)
-    isempty(cfg.blocks) && throw(HUGRValidationError("$ctx: CFG has no basic blocks"))
+function _validate_cfg(
+            cfg::CFGNode, funcs::Dict{String,FuncDefn}, ctx::String
+        )
+    if isempty(cfg.blocks)
+        throw(HUGRValidationError("$ctx: CFG has no basic blocks"))
+    end
     block_by_ctrl = Dict{Int,BasicBlock}()
     for b in cfg.blocks
-        haskey(block_by_ctrl, b.ctrl_in) && throw(HUGRValidationError("$ctx: duplicate block ctrl_in %_$(b.ctrl_in)"))
+        if haskey(block_by_ctrl, b.ctrl_in)
+            throw(HUGRValidationError(
+                "$ctx: duplicate block ctrl_in %_$(b.ctrl_in)"
+            ))
+        end
         block_by_ctrl[b.ctrl_in] = b
     end
-    haskey(block_by_ctrl, cfg.entry_ctrl) || throw(HUGRValidationError("$ctx: entry_ctrl %_$(cfg.entry_ctrl) has no matching block"))
+    if !haskey(block_by_ctrl, cfg.entry_ctrl)
+        throw(HUGRValidationError(
+            "$ctx: entry_ctrl %_$(cfg.entry_ctrl) has no matching block"
+        ))
+    end
     entry = block_by_ctrl[cfg.entry_ctrl]
-    entry.in_types == cfg.in_types || throw(HUGRValidationError("$ctx: entry block in_types $(entry.in_types) != CFG in_types $(cfg.in_types)"))
+    if entry.in_types != cfg.in_types
+        throw(HUGRValidationError(
+            "$ctx: entry block in_types $(entry.in_types) != " *
+            "CFG in_types $(cfg.in_types)"
+        ))
+    end
 
     for (bi, b) in enumerate(cfg.blocks)
-        b.dfg.in_types == b.in_types || throw(HUGRValidationError("$ctx block $bi: DFG in_types mismatch"))
-        length(b.ctrl_outs) == length(b.branch_types) || throw(HUGRValidationError("$ctx block $bi: ctrl_outs count != branch_types count"))
-        isempty(b.dfg.out_types) && throw(HUGRValidationError("$ctx block $bi: DFG must output a branching Sum as output 0"))
+        if b.dfg.in_types != b.in_types
+            throw(HUGRValidationError(
+                "$ctx block $bi: DFG in_types mismatch"
+            ))
+        end
+        if length(b.ctrl_outs) != length(b.branch_types)
+            throw(HUGRValidationError(
+                "$ctx block $bi: ctrl_outs count != branch_types count"
+            ))
+        end
+        if isempty(b.dfg.out_types)
+            throw(HUGRValidationError(
+                "$ctx block $bi: DFG must output a branching Sum as output 0"
+            ))
+        end
         branch_sum = b.dfg.out_types[1]
-        branch_sum isa HUGRSum || throw(HUGRValidationError("$ctx block $bi: first DFG output must be HUGRSum, got $branch_sum"))
-        length(branch_sum.rows) == length(b.ctrl_outs) || throw(HUGRValidationError("$ctx block $bi: branch Sum variant count != ctrl_outs count"))
+        if !(branch_sum isa HUGRSum)
+            throw(HUGRValidationError(
+                "$ctx block $bi: first DFG output must be HUGRSum, " *
+                "got $branch_sum"
+            ))
+        end
+        if length(branch_sum.rows) != length(b.ctrl_outs)
+            throw(HUGRValidationError(
+                "$ctx block $bi: branch Sum variant count != ctrl_outs count"
+            ))
+        end
         other_outs = b.dfg.out_types[2:end]
-        for (vi, (target_ctrl, btypes)) in enumerate(zip(b.ctrl_outs, b.branch_types))
+        for (vi, (target_ctrl, btypes)) in
+                enumerate(zip(b.ctrl_outs, b.branch_types))
             expected_branch = vcat(branch_sum.rows[vi], other_outs)
-            btypes == expected_branch || throw(HUGRValidationError("$ctx block $bi branch $vi: branch_types $btypes != $expected_branch"))
+            if btypes != expected_branch
+                throw(HUGRValidationError(
+                    "$ctx block $bi branch $vi: branch_types $btypes != " *
+                    "$expected_branch"
+                ))
+            end
             if target_ctrl == cfg.exit_ctrl
-                btypes == cfg.out_types || throw(HUGRValidationError("$ctx block $bi exit branch: types $btypes != CFG out_types $(cfg.out_types)"))
+                if btypes != cfg.out_types
+                    throw(HUGRValidationError(
+                        "$ctx block $bi exit branch: types $btypes != " *
+                        "CFG out_types $(cfg.out_types)"
+                    ))
+                end
             elseif haskey(block_by_ctrl, target_ctrl)
                 target_b = block_by_ctrl[target_ctrl]
-                btypes == target_b.in_types || throw(HUGRValidationError("$ctx block $bi -> target %_$target_ctrl: types $btypes != target in_types $(target_b.in_types)"))
+                if btypes != target_b.in_types
+                    throw(HUGRValidationError(
+                        "$ctx block $bi -> target %_$target_ctrl: types " *
+                        "$btypes != target in_types $(target_b.in_types)"
+                    ))
+                end
             else
-                throw(HUGRValidationError("$ctx block $bi: target ctrl %_$target_ctrl does not exist"))
+                throw(HUGRValidationError(
+                    "$ctx block $bi: target ctrl %_$target_ctrl does not exist"
+                ))
             end
         end
         _validate_dfg(b.dfg, funcs, "$ctx block $bi")
