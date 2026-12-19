@@ -5,3 +5,5 @@ dev/reference/
 .DS_Store
 *.cov
 *.mem
+docs/build/
+docs/Manifest.toml

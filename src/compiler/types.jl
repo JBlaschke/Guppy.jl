@@ -51,8 +51,20 @@ Construct an `Angle` measured in half-turns (`angle(1.0)` is `π` radians,
 `angle(0.5)` is `π/2` radians).
 """
 guppy_angle(x::Real) = Angle(Float64(x))
-halfturns(a::Angle)  = a.halfturns
-radians(a::Angle)    = a.halfturns * π
+
+"""
+    halfturns(a::Angle) -> Float64
+
+Return the angle value of `a` in half-turns (`1.0` half-turn = `π` radians).
+"""
+halfturns(a::Angle) = a.halfturns
+
+"""
+    radians(a::Angle) -> Float64
+
+Return the angle value of `a` converted to radians (`halfturns(a) * π`).
+"""
+radians(a::Angle) = a.halfturns * π
 
 Base.:+(a::Angle, b::Angle) = Angle(a.halfturns + b.halfturns)
 Base.:-(a::Angle, b::Angle) = Angle(a.halfturns - b.halfturns)
@@ -68,6 +80,12 @@ Base.show(io::IO, a::Angle)    = print(io, "Angle(", a.halfturns, "π)")
 # Compiler Diagnostics
 # ---------------------------------------------------------------------------
 
+"""
+    GuppyCompileError <: Exception
+
+Exception thrown when `@guppy` compilation fails due to unsupported syntax,
+type mismatches, invalid arguments, or undefined bindings.
+"""
 struct GuppyCompileError <: Exception
     msg::String
     line::Union{LineNumberNode,Nothing}
@@ -81,6 +99,14 @@ function Base.showerror(io::IO, e::GuppyCompileError)
     end
 end
 
+"""
+    GuppyOwnershipError <: Exception
+
+Exception thrown when a `@guppy` program or `build_hugr` block violates linear
+quantum ownership rules (use-after-measure, use-after-move, qubit aliasing,
+leaked qubits, inconsistent branch ownership, or consuming an outer qubit
+inside a `while` loop).
+"""
 struct GuppyOwnershipError <: Exception
     msg::String
     line::Union{LineNumberNode,Nothing}
@@ -108,6 +134,14 @@ struct GuppyParam
     has_default::Bool
 end
 
+"""
+    GuppyFunction
+
+Compiled descriptor produced by the [`@guppy`](@ref) macro holding the
+function name, parameter metadata, optional return type annotation, AST body,
+defining module, and source line. Pass it to [`compile`](@ref) or
+[`simulate`](@ref).
+"""
 struct GuppyFunction
     name::Symbol
     params::Vector{GuppyParam}

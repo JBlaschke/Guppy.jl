@@ -83,11 +83,25 @@ mutable struct FuncDefn
     body::DFGRegion
 end
 
+"""
+    HUGRModule
+
+Container for a named collection of compiled HUGR `FuncDefn` definitions
+within a [`HUGRPackage`](@ref).
+"""
 mutable struct HUGRModule
     name::String
     functions::Vector{FuncDefn}
 end
 
+"""
+    HUGRPackage(mod::HUGRModule; generator_name = "Guppy.jl", generator_version = "0.1.0")
+
+Self-contained compiled HUGR package wrapping a [`HUGRModule`](@ref) along with
+generator metadata. Validate with [`validate`](@ref), serialize with
+[`to_bytes`](@ref) / [`to_str`](@ref) / [`to_base64`](@ref) /
+[`write_hugr`](@ref), or execute with [`simulate`](@ref).
+"""
 struct HUGRPackage
     mod::HUGRModule
     generator_name::String
@@ -350,6 +364,12 @@ end
 # HUGR Structural & Linearity Validator
 # ---------------------------------------------------------------------------
 
+"""
+    HUGRValidationError <: Exception
+
+Exception thrown by [`validate`](@ref) when a [`HUGRPackage`](@ref) fails
+structural, type, linearity, or control-flow validation.
+"""
 struct HUGRValidationError <: Exception
     msg::String
 end

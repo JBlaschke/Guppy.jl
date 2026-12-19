@@ -1,5 +1,8 @@
 # Guppy.jl
 
+[![Docs: Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://JBlaschke.github.io/Guppy.jl/stable/)
+[![Docs: Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://JBlaschke.github.io/Guppy.jl/dev/)
+
 A **pure-Julia implementation of Quantinuum's Guppy** quantum programming language that compiles native Julia quantum programs directly into **Quantinuum HUGR envelopes** (`HUGRiHJv)@` `S_EXPRESSION_WITH_EXTS` format) — with **zero Python runtime dependencies** and only Julia standard libraries (`Base64`, `LinearAlgebra`, `Random`).
 
 Designed for **hybrid quantum–HPC workflows** (VQE, QAOA, MPS state preparation, adaptive mid-circuit measurement circuits) and natural Julia quantum DSL idioms inspired by [Sturm.jl](https://github.com/tobiasosborne/Sturm.jl), emitting HUGR packages natively readable by **Quantinuum Nexus** (`QNexus.jl`), **Helios**, **Selene**, **TKET**, and **`hugr-rs`**.
@@ -143,3 +146,18 @@ When building **`QNexus.jl`** on top of `Guppy.jl`:
 ```bash
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
+
+## Documentation
+
+Build the Documenter.jl documentation locally:
+
+```bash
+julia --project=docs -e '
+    using Pkg
+    Pkg.develop(PackageSpec(path = pwd()))
+    Pkg.instantiate()
+'
+julia --project=docs docs/make.jl
+```
+
+Generated HTML is written to `docs/build/` (gitignored). Documentation is also built and deployed automatically via `.github/workflows/docs.yml`.
