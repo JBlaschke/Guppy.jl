@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>VQE, MPS &amp; Helios · Guppy.jl</title><meta name="title" content="VQE, MPS &amp; Helios · Guppy.jl"/><meta property="og:title" content="VQE, MPS &amp; Helios · Guppy.jl"/><meta property="twitter:title" content="VQE, MPS &amp; Helios · Guppy.jl"/><meta name="description" content="Documentation for Guppy.jl."/><meta property="og:description" content="Documentation for Guppy.jl."/><meta property="twitter:description" content="Documentation for Guppy.jl."/><meta property="og:url" content="https://JBlaschke.github.io/Guppy.jl/guides/vqe_mps_helios/"/><meta property="twitter:url" content="https://JBlaschke.github.io/Guppy.jl/guides/vqe_mps_helios/"/><link rel="canonical" href="https://JBlaschke.github.io/Guppy.jl/guides/vqe_mps_helios/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">Guppy.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><span class="tocitem">Guides</span><ul><li><a class="tocitem" href="../getting_started/">Getting Started</a></li><li><a class="tocitem" href="../language/">Language &amp; Linear Ownership</a></li><li><a class="tocitem" href="../sturm/">Sturm.jl-Style Syntax</a></li><li class="is-active"><a class="tocitem" href>VQE, MPS &amp; Helios</a><ul class="internal"><li><a class="tocitem" href="#Host-Parameterized-VQE-Circuits"><span>Host-Parameterized VQE Circuits</span></a></li><li><a class="tocitem" href="#Unitary-Synthesis-and-MPS-State-Preparation"><span>Unitary Synthesis &amp; MPS State Preparation</span></a></li><li><a class="tocitem" href="#Repeat-Until-Success-and-Helios-Native-Gates"><span>Repeat-Until-Success &amp; Helios Native Gates</span></a></li></ul></li><li><a class="tocitem" href="../hugr_nexus/">HUGR Format &amp; QNexus.jl</a></li></ul></li><li><a class="tocitem" href="../../api/">API Reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Guides</a></li><li class="is-active"><a href>VQE, MPS &amp; Helios</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>VQE, MPS &amp; Helios</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JBlaschke/Guppy.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JBlaschke/Guppy.jl/blob/main/docs/src/guides/vqe_mps_helios.md" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="VQE,-MPS-and-Helios"><a class="docs-heading-anchor" href="#VQE,-MPS-and-Helios">VQE, MPS &amp; Helios</a><a id="VQE,-MPS-and-Helios-1"></a><a class="docs-heading-anchor-permalink" href="#VQE,-MPS-and-Helios" title="Permalink"></a></h1><p><code>Guppy.jl</code> is designed for hybrid quantum–HPC workloads where Julia constructs parameters, tensors, and Hamiltonians on the host and compiles specialized HUGR packages with zero Python overhead.</p><h2 id="Host-Parameterized-VQE-Circuits"><a class="docs-heading-anchor" href="#Host-Parameterized-VQE-Circuits">Host-Parameterized VQE Circuits</a><a id="Host-Parameterized-VQE-Circuits-1"></a><a class="docs-heading-anchor-permalink" href="#Host-Parameterized-VQE-Circuits" title="Permalink"></a></h2><p>Pass variational parameters directly to <a href="../../api/#Guppy.compile"><code>compile</code></a> and use <code>pauli_exp</code> together with <a href="../../api/#Guppy.z_expectation"><code>z_expectation</code></a> to evaluate Pauli expectation values:</p><pre><code class="language-julia hljs">using Guppy
+using Random
+
+@guppy function zz_ansatz(θ::Float64)
+    qs = qubits(2)
+    rx(qs[1], θ)
+    rx(qs[2], θ)
+    pauli_exp(qs, &quot;ZZ&quot;, 0.5 * θ)
+    result(&quot;zz&quot;, measure(qs))
+end
+
+pkg = compile(zz_ansatz, 0.7)
+res = simulate(pkg; shots = 2000, rng = MersenneTwister(42))
+round(z_expectation(res, &quot;zz&quot;); digits = 3)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">0.59</code></pre><p>For a complete pure-Julia Transverse-Field Ising Model VQE gradient-descent loop, see <code>examples/02_vqe_ising.jl</code> in the repository.</p><h2 id="Unitary-Synthesis-and-MPS-State-Preparation"><a class="docs-heading-anchor" href="#Unitary-Synthesis-and-MPS-State-Preparation">Unitary Synthesis &amp; MPS State Preparation</a><a id="Unitary-Synthesis-and-MPS-State-Preparation-1"></a><a class="docs-heading-anchor-permalink" href="#Unitary-Synthesis-and-MPS-State-Preparation" title="Permalink"></a></h2><p>Arbitrary 2×2 and 4×4 unitary matrices can be decomposed directly into native gates:</p><ul><li><a href="../../api/#Guppy.zyz_decompose"><code>zyz_decompose</code></a> / <code>unitary1q!</code>: single-qubit ZYZ Euler angles.</li><li><a href="../../api/#Guppy.kak_decompose"><code>kak_decompose</code></a> / <a href="../../api/#Guppy.kak_to_circuit_gates"><code>kak_to_circuit_gates</code></a> / <code>unitary2q!</code>: exact Cartan/KAK decomposition into at most 3 CNOTs (Vatan &amp; Williams Fig. 6).</li><li><a href="../../api/#Guppy.pauli_exp_gates"><code>pauli_exp_gates</code></a>: CNOT-ladder decomposition for Pauli exponentials.</li></ul><p>Below we prepare a 4-qubit W-state <code>|W₄⟩ = (|1000⟩ + |0100⟩ + |0010⟩ + |0001⟩) / 2</code> as a bond-dimension <code>χ = 2</code> MPS staircase of 2-qubit unitaries:</p><pre><code class="language-julia hljs">using Guppy
+using LinearAlgebra
+using Random
+
+function w_state_mps_unitaries(n::Int)
+    unitaries = Matrix{ComplexF64}[]
+    for k in 1:(n - 1)
+        m = n - k + 1
+        v0 = ComplexF64[1, 0, 0, 0]
+        v2 = ComplexF64[0, sqrt((m - 1) / m), 1 / sqrt(m), 0]
+        cols = [v0, v2]
+        for j in 1:4
+            length(cols) == 4 &amp;&amp; break
+            e = zeros(ComplexF64, 4)
+            e[j] = 1.0
+            for c in cols
+                e .-= dot(c, e) .* c
+            end
+            norm(e) &gt; 1e-8 &amp;&amp; push!(cols, e / norm(e))
+        end
+        push!(unitaries, hcat(cols[1], cols[3], cols[2], cols[4]))
+    end
+    return unitaries
+end
+
+@guppy function mps_prepare(U_list::Vector{Matrix{ComplexF64}})
+    n = length(U_list) + 1
+    qs = qubits(n)
+    x(qs[1])
+    for k in 1:(n - 1)
+        unitary2q!(qs[k], qs[k + 1], U_list[k])
+    end
+    result(&quot;w_state&quot;, measure(qs))
+end
+
+pkg = compile(mps_prepare, w_state_mps_unitaries(4))
+res = simulate(pkg; shots = 2000, rng = MersenneTwister(123))
+sort(collect(bitstring_counts(res, &quot;w_state&quot;)))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">4-element Vector{Pair{String, Int64}}:
+ &quot;0001&quot; =&gt; 493
+ &quot;0010&quot; =&gt; 492
+ &quot;0100&quot; =&gt; 510
+ &quot;1000&quot; =&gt; 505</code></pre><h2 id="Repeat-Until-Success-and-Helios-Native-Gates"><a class="docs-heading-anchor" href="#Repeat-Until-Success-and-Helios-Native-Gates">Repeat-Until-Success &amp; Helios Native Gates</a><a id="Repeat-Until-Success-and-Helios-Native-Gates-1"></a><a class="docs-heading-anchor-permalink" href="#Repeat-Until-Success-and-Helios-Native-Gates" title="Permalink"></a></h2><p><code>Guppy.jl</code> lowers dynamic loops with per-iteration ancilla allocation and deallocation directly to HUGR <code>CFG</code> blocks, and emits Quantinuum Helios native operations (<code>phased_x</code>, <code>zz_phase</code>, <code>zz_max</code>, <code>measure_and_reset</code>) directly to <code>tket.qsystem.helios</code>:</p><pre><code class="language-julia hljs">using Guppy
+using Random
+
+@guppy function repeat_until_success()
+    target = qubit()
+    success = false
+    attempts = 0
+    while !success
+        anc = qubit()
+        h(anc)
+        t(anc)
+        cx(anc, target)
+        h(anc)
+        success = !measure(anc)
+        attempts += 1
+        if !success
+            reset(target)
+        end
+    end
+    result(&quot;attempts&quot;, attempts)
+    result(&quot;target&quot;, measure(target))
+end
+
+@guppy function helios_native_bell()
+    q0 = qubit()
+    q1 = qubit()
+    phased_x(q0, π / 2, π / 2)
+    phased_x(q1, π / 2, π / 2)
+    zz_max(q0, q1)
+    phased_x(q1, π / 2, 0.0)
+    b0 = measure_and_reset(q0)
+    b1 = measure_and_reset(q1)
+    discard(q0)
+    discard(q1)
+    result(&quot;c0&quot;, b0)
+    result(&quot;c1&quot;, b1)
+end
+
+rng = MersenneTwister(99)
+rus_res = simulate(compile(repeat_until_success); shots = 500, rng = rng)
+hel_res = simulate(compile(helios_native_bell); shots = 1000, rng = rng)
+
+(
+    rus_mean_attempts = round(mean_result(rus_res, &quot;attempts&quot;); digits = 2),
+    helios_bell       = bitstring_counts(hel_res, [&quot;c0&quot;, &quot;c1&quot;])
+)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">(rus_mean_attempts = 2.01, helios_bell = Dict(&quot;11&quot; =&gt; 519, &quot;00&quot; =&gt; 481))</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../sturm/">« Sturm.jl-Style Syntax</a><a class="docs-footer-nextpage" href="../hugr_nexus/">HUGR Format &amp; QNexus.jl »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 19 December 2026 14:52">Saturday 19 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
