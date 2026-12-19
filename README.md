@@ -1,5 +1,6 @@
 # Guppy.jl
 
+[![CI](https://github.com/JBlaschke/Guppy.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/JBlaschke/Guppy.jl/actions/workflows/ci.yml)
 [![Docs: Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://JBlaschke.github.io/Guppy.jl/stable/)
 [![Docs: Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://JBlaschke.github.io/Guppy.jl/dev/)
 
