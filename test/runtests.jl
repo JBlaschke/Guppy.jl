@@ -329,6 +329,7 @@ end
         @test payload["data"]["type"] == "hugr"
         @test payload["data"]["attributes"]["name"] == "bell"
         @test payload["data"]["attributes"]["description"] == "test"
+        @test payload["data"]["attributes"]["properties"] == Dict{String,Any}()
         @test payload["data"]["attributes"]["contents"] == to_base64(pkg)
         proj_ref = payload["data"]["relationships"]["project"]["data"]["id"]
         @test proj_ref == "proj-123"

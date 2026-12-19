@@ -539,14 +539,13 @@ function nexus_upload_payload(
             properties::Union{Dict{String,<:Any},Nothing} = nothing
         )
     attributes = Dict{String,Any}(
-        "contents" => to_base64(pkg),
-        "name"     => String(name)
+        "contents"   => to_base64(pkg),
+        "name"       => String(name),
+        "properties" => properties === nothing ?
+            Dict{String,Any}() : properties
     )
     if description !== nothing
         attributes["description"] = String(description)
-    end
-    if properties !== nothing
-        attributes["properties"] = properties
     end
     return Dict{String,Any}(
         "data" => Dict{String,Any}(
