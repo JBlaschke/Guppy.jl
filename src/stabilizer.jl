@@ -301,6 +301,18 @@ function _clifford_k_halfturns(ht::Float64)::Union{Int,Nothing}
     return abs(twice - rk) < 1e-10 ? mod(rk, 4) : nothing
 end
 
+const _CLIFFORD_TKET_OPS = Set{String}([
+    "QAlloc", "QFree", "Reset",
+    "H", "X", "Y", "Z", "S", "Sdg", "V", "Vdg",
+    "CX", "CY", "CZ",
+    "MeasureFree", "Measure"
+])
+
+const _CLIFFORD_HELIOS_OPS = Set{String}([
+    "Reset", "QFree", "LazyMeasure", "LazyMeasureReset",
+    "LazyMeasureLeaked", "FutureToMeasurement", "RuntimeBarrier"
+])
+
 function _is_clifford_dfg(
             dfg::DFGRegion, cmap::Dict{Int,Float64},
             pmap::Dict{String,Float64}
@@ -320,7 +332,9 @@ function _is_clifford_dfg(
         elseif nd isa ExtOpNode
             ext, op = nd.extension, nd.name
             if ext == "tket.quantum"
-                if op == "symbolic_angle"
+                if op in _CLIFFORD_TKET_OPS
+                    continue
+                elseif op == "symbolic_angle"
                     nm = (nd.args[1]::StringArg).s
                     if haskey(pmap, nm)
                         local_cmap[nd.outputs[1].id] = pmap[nm] / Float64(π)
@@ -332,11 +346,13 @@ function _is_clifford_dfg(
                     haskey(local_cmap, aid) || return false
                     _clifford_k_halfturns(local_cmap[aid]) === nothing &&
                         return false
-                elseif op in ("T", "Tdg", "CRz", "Toffoli")
+                else
                     return false
                 end
             elseif ext == "tket.qsystem.helios"
-                if op == "Rz"
+                if op in _CLIFFORD_HELIOS_OPS
+                    continue
+                elseif op == "Rz"
                     aid = nd.inputs[2].id
                     haskey(local_cmap, aid) || return false
                     _clifford_k_halfturns(local_cmap[aid] / Float64(π)) ===
@@ -354,6 +370,45 @@ function _is_clifford_dfg(
                     haskey(local_cmap, aid) || return false
                     _clifford_k_halfturns(local_cmap[aid] / Float64(π)) ===
                         nothing && return false
+                else
+                    return false
+                end
+            elseif ext == "tket.rotation"
+                if op in (
+                    "to_halfturns", "from_halfturns_unchecked",
+                    "from_halfturns"
+                )
+                    aid = nd.inputs[1].id
+                    if haskey(local_cmap, aid)
+                        local_cmap[nd.outputs[1].id] = local_cmap[aid]
+                    end
+                elseif op == "radd"
+                    a1, a2 = nd.inputs[1].id, nd.inputs[2].id
+                    if haskey(local_cmap, a1) && haskey(local_cmap, a2)
+                        local_cmap[nd.outputs[1].id] =
+                            local_cmap[a1] + local_cmap[a2]
+                    end
+                end
+            elseif ext == "arithmetic.float"
+                if op == "fneg" && haskey(local_cmap, nd.inputs[1].id)
+                    local_cmap[nd.outputs[1].id] = -local_cmap[nd.inputs[1].id]
+                elseif op == "fabs" && haskey(local_cmap, nd.inputs[1].id)
+                    local_cmap[nd.outputs[1].id] =
+                        abs(local_cmap[nd.inputs[1].id])
+                elseif length(nd.inputs) == 2 &&
+                        haskey(local_cmap, nd.inputs[1].id) &&
+                        haskey(local_cmap, nd.inputs[2].id)
+                    a = local_cmap[nd.inputs[1].id]
+                    b = local_cmap[nd.inputs[2].id]
+                    if op == "fadd"
+                        local_cmap[nd.outputs[1].id] = a + b
+                    elseif op == "fsub"
+                        local_cmap[nd.outputs[1].id] = a - b
+                    elseif op == "fmul"
+                        local_cmap[nd.outputs[1].id] = a * b
+                    elseif op == "fdiv" && b != 0.0
+                        local_cmap[nd.outputs[1].id] = a / b
+                    end
                 end
             end
         end
@@ -533,6 +588,12 @@ function _eval_stab_ext_op!(
             return Any[ins[1], b]
         elseif op == "symbolic_angle"
             nm = (node.args[1]::StringArg).s
+            if !haskey(ctx.params, nm)
+                error(
+                    "simulate_stabilizer: missing value for symbolic_angle " *
+                    "$(repr(nm)); pass `params = Dict($(repr(nm)) => val)`"
+                )
+            end
             return Any[ctx.params[nm] / Float64(π)]
         else
             error("simulate_stabilizer: non-Clifford op `tket.quantum.$op`")
@@ -572,6 +633,9 @@ function _eval_stab_ext_op!(
         elseif op == "LazyMeasure"
             b = stab_measure!(st, ins[1]::SimQubit, ctx.rng; remove = true)
             return Any[SimFuture(b)]
+        elseif op == "LazyMeasureLeaked"
+            b = stab_measure!(st, ins[1]::SimQubit, ctx.rng; remove = true)
+            return Any[SimFuture(Int64(b ? 1 : 0))]
         elseif op == "LazyMeasureReset"
             b = stab_measure!(
                 st, ins[1]::SimQubit, ctx.rng;

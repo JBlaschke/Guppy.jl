@@ -20,7 +20,7 @@ function _extract_unitary_statevector(
     env = Vector{Any}(undef, env_sz)
     nodes = ep.body.nodes
     for (i, nd) in enumerate(nodes)
-        if _is_stochastic_op(nd)
+        if _is_stochastic_op(nd, funcs)
             if _is_terminal_measurement_suffix(nodes, i)
                 return sv
             end

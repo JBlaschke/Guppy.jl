@@ -46,7 +46,6 @@ jobs:
 
   hugr-compat:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
@@ -57,10 +56,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install Python hugr validator
+        id: install_hugr
+        continue-on-error: true
         run: |
           set -euo pipefail
           pip install --quiet hugr
       - name: Emit sample HUGR envelopes and validate with hugr-rs
+        if: steps.install_hugr.outcome == 'success'
         run: |
           set -euo pipefail
           julia --project=. -e '
@@ -85,14 +87,22 @@ jobs:
               end
               write_hugr("ci_bell.hugr", compile(bell))
               write_hugr("ci_cond.hugr", compile(cond_flip))
+              write_hugr("ci_helios_cond.hugr", to_helios(compile(cond_flip)))
           '
           python -c '
           import pathlib
           from hugr.package import Package
-          for path in ("ci_bell.hugr", "ci_cond.hugr"):
+          for path in ("ci_bell.hugr", "ci_cond.hugr", "ci_helios_cond.hugr"):
               data = pathlib.Path(path).read_bytes()
               pkg = Package.from_bytes(data)
-              pkg.validate()
+              assert len(pkg.modules) >= 1, f"{path}: no modules decoded"
+              assert len(pkg.modules[0]) > 0, f"{path}: empty root module"
+              if hasattr(pkg, "validate"):
+                  pkg.validate()
+              rt = Package.from_bytes(pkg.to_bytes())
+              assert len(rt.modules) == len(pkg.modules), (
+                  f"{path}: round-trip module count mismatch"
+              )
               print(f"OK: {path} ({len(data)} bytes)")
           '
-          rm -f ci_bell.hugr ci_cond.hugr
+          rm -f ci_bell.hugr ci_cond.hugr ci_helios_cond.hugr

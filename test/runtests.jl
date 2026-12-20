@@ -1135,6 +1135,604 @@ end
         @test abs(dot(statevector(pkg_m4), target4)) > 1 - 1e-10
     end
 
+    @testset "Follow-Up Review Regressions" begin
+        # 1. to_helios CFG %_<id> disjointness & validate check
+        function collect_wire_ctrl_overlap(dfg, wires, ctrls)
+            for w in dfg.inputs
+                push!(wires, w.id)
+            end
+            for nd in dfg.nodes
+                if nd isa Guppy.LoadConstNode
+                    push!(wires, nd.output.id)
+                elseif nd isa Guppy.ExtOpNode || nd isa Guppy.CallNode
+                    for w in nd.outputs
+                        push!(wires, w.id)
+                    end
+                elseif nd isa Guppy.CFGNode
+                    for w in nd.outputs
+                        push!(wires, w.id)
+                    end
+                    push!(ctrls, nd.entry_ctrl, nd.exit_ctrl)
+                    for blk in nd.blocks
+                        push!(ctrls, blk.ctrl_in)
+                        union!(ctrls, blk.ctrl_outs)
+                        collect_wire_ctrl_overlap(blk.dfg, wires, ctrls)
+                    end
+                end
+            end
+            return intersect(wires, ctrls)
+        end
+
+        @guppy function reg_cond_flip()
+            q = qubit()
+            h(q)
+            m = measure(q)
+            t = qubit()
+            if m
+                x(t)
+            end
+            result("t", measure(t))
+        end
+
+        for pkg in (
+            to_helios(compile(reg_cond_flip)),
+            to_helios(compile(rus_prog))
+        )
+            @test validate(pkg)
+            for f in pkg.mod.functions
+                @test isempty(
+                    collect_wire_ctrl_overlap(f.body, Set{Int}(), Set{Int}())
+                )
+            end
+            rt = from_sexp(to_sexp(pkg))
+            @test validate(rt)
+        end
+
+        # Synthetic wire/ctrl ID collision must be rejected by validate
+        bad_alloc = Guppy.WireAllocator()
+        bad_b = Guppy.DFGBuilder(
+            bad_alloc, Guppy.HUGRType[], Guppy.HUGRType[]
+        )
+        c_val = Guppy.emit_const!(bad_b, Guppy.ConstBool(false))
+        # Reuse c_val.id as CFG entry_ctrl to force collision
+        coll_id = c_val.id
+        exit_id = coll_id + 100
+        blk_b = Guppy.DFGBuilder(
+            bad_alloc, Guppy.HUGRType[Guppy.HUGRBool],
+            Guppy.HUGRType[Guppy.HUGRUnit]
+        )
+        u_w = Guppy.emit_const!(blk_b, Guppy.ConstUnitSum(1, 0))
+        Guppy.finish_dfg!(blk_b, Guppy.Wire[u_w])
+        coll_blk = Guppy.BasicBlock(
+            coll_id, Int[exit_id], Guppy.HUGRType[Guppy.HUGRBool],
+            Vector{Guppy.HUGRType}[Guppy.HUGRType[]], blk_b.dfg
+        )
+        Guppy.emit_cfg!(
+            bad_b, Guppy.Wire[c_val], Guppy.HUGRType[],
+            coll_id, exit_id, Guppy.BasicBlock[coll_blk]
+        )
+        Guppy.finish_dfg!(bad_b, Guppy.Wire[])
+        bad_fn = Guppy.FuncDefn(
+            "main", "bad_coll", true, true,
+            Guppy.HUGRType[], Guppy.HUGRType[], bad_b.dfg
+        )
+        bad_pkg = HUGRPackage(HUGRModule("bad_coll", Guppy.FuncDefn[bad_fn]))
+        @test_throws HUGRValidationError validate(bad_pkg)
+
+        # 2. Nested partial early `return` & `elseif` early `return`
+        @guppy function reg_nested_ret_h(a::Bool, b::Bool)::Int
+            if a
+                if b
+                    return 10
+                else
+                    20
+                end
+            else
+                30
+            end
+            return 99
+        end
+        @guppy function reg_nested_ret_main(fa::Bool, fb::Bool)
+            qa = qubit()
+            qb = qubit()
+            if fa
+                x(qa)
+            end
+            if fb
+                x(qb)
+            end
+            result("r", reg_nested_ret_h(measure(qa), measure(qb)))
+        end
+        @test Dict(
+            simulate(reg_nested_ret_main, true, true; shots = 1)[1]
+        )["r"] == 10
+        @test Dict(
+            simulate(reg_nested_ret_main, true, false; shots = 1)[1]
+        )["r"] == 99
+        @test Dict(
+            simulate(reg_nested_ret_main, false, true; shots = 1)[1]
+        )["r"] == 99
+        @test Dict(
+            simulate(reg_nested_ret_main, false, false; shots = 1)[1]
+        )["r"] == 99
+
+        @guppy function reg_elseif_ret_h(a::Bool, b::Bool)::Int
+            if a
+                1
+            elseif b
+                return 2
+            end
+            return 3
+        end
+        @guppy function reg_elseif_ret_main(fa::Bool, fb::Bool)
+            qa = qubit()
+            qb = qubit()
+            if fa
+                x(qa)
+            end
+            if fb
+                x(qb)
+            end
+            result("r", reg_elseif_ret_h(measure(qa), measure(qb)))
+        end
+        @test Dict(
+            simulate(reg_elseif_ret_main, false, true; shots = 1)[1]
+        )["r"] == 2
+        @test Dict(
+            simulate(reg_elseif_ret_main, true, false; shots = 1)[1]
+        )["r"] == 3
+        @test Dict(
+            simulate(reg_elseif_ret_main, false, false; shots = 1)[1]
+        )["r"] == 3
+
+        @guppy function reg_bad_while_ret()
+            q = qubit()
+            h(q)
+            b = measure(q)
+            while b
+                if b
+                    return 1
+                end
+                b = false
+            end
+            return 0
+        end
+        @test_throws GuppyCompileError compile(reg_bad_while_ret)
+
+        @guppy function reg_bad_val_ret_no_else()
+            q = qubit()
+            h(q)
+            if measure(q)
+                return 7
+            end
+        end
+        @test_throws GuppyCompileError compile(reg_bad_val_ret_no_else)
+
+        # 3. Deterministic CallNode & terminal QFree in analytics/prefix cache
+        @guppy function reg_bell_sub(q0::Qubit, q1::Qubit)
+            h(q0)
+            cx(q0, q1)
+        end
+        @guppy function reg_sub_sv_prog()
+            q0 = qubit()
+            q1 = qubit()
+            reg_bell_sub(q0, q1)
+            result("c0", measure(q0))
+            result("c1", measure(q1))
+        end
+        pkg_sub_sv = compile(reg_sub_sv_prog)
+        sv_sub = statevector(pkg_sub_sv)
+        @test abs(sv_sub[1]) ≈ 1 / sqrt(2)
+        @test abs(sv_sub[4]) ≈ 1 / sqrt(2)
+        @test abs(expectation(pkg_sub_sv, "ZZ") - 1.0) < 1e-12
+        res_sub_sv = simulate(
+            pkg_sub_sv; shots = 50, rng = MersenneTwister(21)
+        )
+        @test length(res_sub_sv) == 50
+
+        t_plus = reshape(ComplexF64[1 / sqrt(2), 1 / sqrt(2)], 1, 2, 1)
+        pkg_qfree = mps_to_hugr([t_plus]; measure_tag = nothing)
+        sv_qf = statevector(pkg_qfree)
+        @test abs(sv_qf[1] - 1 / sqrt(2)) < 1e-12
+        @test abs(sv_qf[2] - 1 / sqrt(2)) < 1e-12
+        @test abs(expectation(pkg_qfree, "X") - 1.0) < 1e-12
+        @test length(simulate(pkg_qfree; shots = 50)) == 50
+
+        @guppy function reg_sym_cdf_prog()
+            q = qubit()
+            ry(q, symbolic_angle("θ"))
+            result("m", measure(q))
+        end
+        res_sym_cdf = simulate(
+            compile(reg_sym_cdf_prog); shots = 40,
+            params = Dict("θ" => Float64(π)), rng = MersenneTwister(22)
+        )
+        @test mean_result(res_sym_cdf, "m") == 1.0
+
+        # 4. HUGR deserializer edge cases
+        sexp_edge = """
+        (hugr 0)
+        (mod)
+        (meta bare_mod_flag)
+        (define-func public main (core.fn [] [])
+          (meta core.entrypoint)
+          (dfg [] []
+            (signature (core.fn [] []))
+            (meta bare_dfg_flag)
+            ((tket.result.result_bool "r") [%1] []
+              (signature (core.fn [(core.adt [[] []])] []))
+              (meta bare_node_flag))
+            ((tket.measurement.Read) [%0] [%1]
+              (signature (core.fn [tket.measurement.Measurement]
+                                   [(core.adt [[] []])])))
+            ((tket.quantum.MeasureFree) [%_0] [%0]
+              (signature (core.fn [prelude.qubit]
+                                   [tket.measurement.Measurement])))
+            ((tket.quantum.X) [%q_a] [%_0]
+              (signature (core.fn [prelude.qubit] [prelude.qubit])))
+            ((tket.quantum.QAlloc) [] [%q_a]
+              (signature (core.fn [] [prelude.qubit])))))
+        """
+        pkg_edge = from_sexp(sexp_edge)
+        @test validate(pkg_edge)
+        @test Dict(simulate(pkg_edge; shots = 1)[1])["r"] == true
+        @test Dict(simulate_stabilizer(pkg_edge; shots = 1)[1])["r"] == true
+
+        sexp_ver_const = """
+        (hugr 0)
+        (mod)
+        (define-func public main (core.fn [] [])
+          (meta core.entrypoint)
+          (dfg [] []
+            (signature (core.fn [] []))
+            ((core.load_const (arithmetic.int.types.int 6)
+              (arithmetic.int.const@0.1.0 6 42)) [] [%0]
+              (signature (core.fn [] [(arithmetic.int.types.int 6)])))
+            ((tket.result.result_int "n") [%0] []
+              (signature (core.fn [(arithmetic.int.types.int 6)] [])))))
+        """
+        pkg_vc = from_sexp(sexp_ver_const)
+        @test Dict(simulate(pkg_vc; shots = 1)[1])["n"] == 42
+
+        # 5. Stabilizer LazyMeasureLeaked, TryQAlloc, symbolic_angle params
+        b_lml = Guppy.DFGBuilder(
+            Guppy.WireAllocator(), Guppy.HUGRType[], Guppy.HUGRType[]
+        )
+        ql = Guppy.op_qalloc!(b_lml)
+        ql = Guppy.op_1q!(b_lml, "X", ql)
+        fl = Guppy.emit_ext!(
+            b_lml, "tket.qsystem.helios", "LazyMeasureLeaked",
+            Guppy.Wire[ql], Guppy.HUGRType[Guppy.HUGRFuture(Guppy.HUGRInt64)];
+            ordered = true
+        )[1]
+        vl = Guppy.op_future_read!(b_lml, fl)
+        Guppy.op_result_int!(b_lml, "lm", vl)
+        Guppy.finish_dfg!(b_lml, Guppy.Wire[])
+        pkg_lml = HUGRPackage(HUGRModule("lml", Guppy.FuncDefn[
+            Guppy.FuncDefn(
+                "main", "lml", true, true,
+                Guppy.HUGRType[], Guppy.HUGRType[], b_lml.dfg
+            )
+        ]))
+        @test is_clifford(pkg_lml)
+        @test Dict(
+            simulate_stabilizer(pkg_lml; shots = 1)[1]
+        )["lm"] == Int64(1)
+
+        b_tqa = Guppy.DFGBuilder(
+            Guppy.WireAllocator(), Guppy.HUGRType[], Guppy.HUGRType[]
+        )
+        opt_q = Guppy.emit_ext!(
+            b_tqa, "tket.quantum", "TryQAlloc",
+            Guppy.Wire[], Guppy.HUGRType[Guppy.HUGRSum(
+                Vector{Guppy.HUGRType}[
+                    Guppy.HUGRType[], Guppy.HUGRType[Guppy.HUGRQubit()]
+                ]
+            )]; ordered = true
+        )[1]
+        b_tqa.dfg.out_types = Guppy.HUGRType[opt_q.ty]
+        Guppy.finish_dfg!(b_tqa, Guppy.Wire[opt_q])
+        pkg_tqa = HUGRPackage(HUGRModule("tqa", Guppy.FuncDefn[
+            Guppy.FuncDefn(
+                "main", "tqa", true, true,
+                Guppy.HUGRType[],
+                Guppy.HUGRType[opt_q.ty], b_tqa.dfg
+            )
+        ]))
+        @test !is_clifford(pkg_tqa)
+
+        pkg_sym_hel = to_helios(compile(reg_sym_cdf_prog))
+        @test is_clifford(pkg_sym_hel; params = Dict("θ" => Float64(π / 2)))
+        res_sh = simulate_stabilizer(
+            pkg_sym_hel; shots = 100,
+            params = Dict("θ" => Float64(π)), rng = MersenneTwister(23)
+        )
+        @test mean_result(res_sh, "m") == 1.0
+        err_sym = try
+            simulate_stabilizer(compile(reg_sym_cdf_prog); shots = 1)
+            nothing
+        catch e
+            e
+        end
+        @test err_sym !== nothing &&
+            occursin("missing value for symbolic_angle", sprint(showerror, err_sym))
+
+        # 6. Linear ownership move tracking (slices, tuples, reverse/first, ref)
+        @guppy function bad_slice_alias()
+            qs = qubits(2)
+            sub = qs[1:2]
+            h(qs[1])
+            discard(sub)
+        end
+        @test_throws GuppyOwnershipError compile(bad_slice_alias)
+
+        @guppy function bad_tuple_unpack_alias()
+            t = (qubit(), qubit())
+            a, b = t
+            h(t[1])
+            discard(a)
+            discard(b)
+        end
+        @test_throws GuppyOwnershipError compile(bad_tuple_unpack_alias)
+
+        @guppy function bad_reverse_alias()
+            qs = qubits(2)
+            rev = reverse(qs)
+            h(qs[1])
+            discard(rev)
+        end
+        @test_throws GuppyOwnershipError compile(bad_reverse_alias)
+
+        @guppy function bad_first_alias()
+            qs = qubits(2)
+            q = first(qs)
+            h(qs[1])
+            discard(q)
+            discard(qs[2])
+        end
+        @test_throws GuppyOwnershipError compile(bad_first_alias)
+
+        @guppy function bad_reg_move_alias()
+            qs = qubits(2)
+            sub = qs
+            h(qs[1])
+            discard(sub)
+        end
+        @test_throws GuppyOwnershipError compile(bad_reg_move_alias)
+
+        @guppy function reg_single_eval_ref()
+            qs = qubits(2)
+            i = 0
+            q = qs[(i += 1)]
+            discard(q)
+            discard(qs[2])
+            result("i", i)
+        end
+        @test Dict(simulate(reg_single_eval_ref; shots = 1)[1])["i"] == 1
+
+        @guppy function reg_tuple_ref_branch(flag::Bool)
+            qa = qubit()
+            if flag
+                x(qa)
+            end
+            qs = [0, 0]
+            if measure(qa)
+                qs[1], qs[2] = 1, 2
+            end
+            result("s", qs[1] + qs[2])
+        end
+        @test Dict(
+            simulate(reg_tuple_ref_branch, true; shots = 1)[1]
+        )["s"] == 3
+        @test Dict(
+            simulate(reg_tuple_ref_branch, false; shots = 1)[1]
+        )["s"] == 0
+
+        # 7. Helios peephole fusion & pre-lowering optimize
+        pkg_hel_cancel = build_hugr("hel_cancel") do cb
+            q0 = alloc_qubit!(cb)
+            q1 = alloc_qubit!(cb)
+            h!(cb, q0)
+            h!(cb, q0)
+            zz_max!(cb, q0, q1)
+            zz_max!(cb, q0, q1)
+            result!(cb, "b", measure!(cb, [q0, q1]))
+        end
+        pkg_hc_opt = to_helios(pkg_hel_cancel)
+        hc_nodes = pkg_hc_opt.mod.functions[1].body.nodes
+        @test count(
+            nd -> nd isa Guppy.ExtOpNode &&
+                nd.extension == "tket.qsystem.helios" &&
+                nd.name == "PhasedX",
+            hc_nodes
+        ) == 0
+        @test count(
+            nd -> nd isa Guppy.ExtOpNode &&
+                nd.extension == "tket.qsystem.helios" &&
+                nd.name == "ZZPhase",
+            hc_nodes
+        ) == 0
+
+        pkg_hel_fuse = build_hugr("hel_fuse") do cb
+            q0 = alloc_qubit!(cb)
+            q1 = alloc_qubit!(cb)
+            phased_x!(cb, q0, 0.3, 0.5)
+            phased_x!(cb, q0, 0.4, 0.5)
+            zz_phase!(cb, q0, q1, 0.4)
+            zz_phase!(cb, q1, q0, 0.3)
+            result!(cb, "b", measure!(cb, [q0, q1]))
+        end
+        pkg_hf_opt = optimize(pkg_hel_fuse)
+        hf_nodes = pkg_hf_opt.mod.functions[1].body.nodes
+        @test count(
+            nd -> nd isa Guppy.ExtOpNode &&
+                nd.extension == "tket.qsystem.helios" &&
+                nd.name == "PhasedX",
+            hf_nodes
+        ) == 1
+        @test count(
+            nd -> nd isa Guppy.ExtOpNode &&
+                nd.extension == "tket.qsystem.helios" &&
+                nd.name == "ZZPhase",
+            hf_nodes
+        ) == 1
+        @test abs(
+            dot(statevector(pkg_hel_fuse), statevector(pkg_hf_opt))
+        ) > 1 - 1e-11
+
+        pkg_zz_pi = build_hugr("zz_pi") do cb
+            q0 = alloc_qubit!(cb)
+            q1 = alloc_qubit!(cb)
+            h!(cb, q0)
+            h!(cb, q1)
+            zz_phase!(cb, q0, q1, Float64(π / 2))
+            zz_phase!(cb, q0, q1, Float64(π / 2))
+            result!(cb, "b", measure!(cb, [q0, q1]))
+        end
+        pkg_zz_pi_h = to_helios(pkg_zz_pi)
+        zz_nodes = pkg_zz_pi_h.mod.functions[1].body.nodes
+        @test count(
+            nd -> nd isa Guppy.ExtOpNode &&
+                nd.extension == "tket.qsystem.helios" &&
+                nd.name == "ZZPhase",
+            zz_nodes
+        ) == 0
+        @test abs(
+            dot(statevector(pkg_zz_pi), statevector(pkg_zz_pi_h))
+        ) > 1 - 1e-11
+
+        # 8. MPS rank trimming, full Helios lowering & Schur _sqrt_u2
+        rng_m = MersenneTwister(24)
+        p1 = randn(rng_m, ComplexF64, 1, 2, 8)
+        p2 = randn(rng_m, ComplexF64, 8, 2, 8)
+        p3 = randn(rng_m, ComplexF64, 8, 2, 8)
+        p4 = randn(rng_m, ComplexF64, 8, 2, 1)
+        mps_pad = [p1, p2, p3, p4]
+        target_pad = zeros(ComplexF64, 16)
+        for s1 in 1:2, s2 in 1:2, s3 in 1:2, s4 in 1:2
+            val = transpose(p1[1, s1, :]) *
+                p2[:, s2, :] * p3[:, s3, :] * p4[:, s4, 1]
+            bidx = ((s1 - 1) << 3) | ((s2 - 1) << 2) |
+                ((s3 - 1) << 1) | (s4 - 1)
+            target_pad[bidx + 1] = val
+        end
+        target_pad ./= norm(target_pad)
+        @test size.(Guppy._right_canonicalize_mps(mps_pad)) ==
+            [(1, 2, 2), (2, 2, 4), (4, 2, 2), (2, 2, 1)]
+        pkg_pad = mps_to_hugr(mps_pad)
+        @test length(pkg_pad.mod.functions[1].body.nodes) < 6000
+        @test abs(dot(statevector(pkg_pad), target_pad)) > 1 - 1e-10
+
+        # Zero-padded χ=2 W-state at χ=8 trims directly to O(100) ops
+        wp1 = zeros(ComplexF64, 1, 2, 8)
+        wp1[1, 1, 2] = sqrt(3 / 4)
+        wp1[1, 2, 1] = 0.5
+        wp2 = zeros(ComplexF64, 8, 2, 8)
+        wp2[1, 1, 1] = 1.0
+        wp2[2, 1, 2] = sqrt(2 / 3)
+        wp2[2, 2, 1] = 1 / sqrt(3)
+        wp3 = zeros(ComplexF64, 8, 2, 8)
+        wp3[1, 1, 1] = 1.0
+        wp3[2, 1, 2] = sqrt(1 / 2)
+        wp3[2, 2, 1] = 1 / sqrt(2)
+        wp4 = zeros(ComplexF64, 8, 2, 1)
+        wp4[1, 1, 1] = 1.0
+        wp4[2, 2, 1] = 1.0
+        target_wp = zeros(ComplexF64, 16)
+        for idx in (8, 4, 2, 1)
+            target_wp[idx + 1] = 0.5
+        end
+        pkg_wp = mps_to_hugr([wp1, wp2, wp3, wp4])
+        @test length(pkg_wp.mod.functions[1].body.nodes) < 200
+        @test abs(dot(statevector(pkg_wp), target_wp)) > 1 - 1e-10
+
+        pkg_pad_hel = mps_to_hugr(mps_pad; helios = true)
+        @test all(pkg_pad_hel.mod.functions[1].body.nodes) do nd
+            if nd isa Guppy.ExtOpNode && nd.extension == "tket.quantum"
+                return nd.name == "QAlloc"
+            end
+            return true
+        end
+        @test abs(dot(statevector(pkg_pad_hel), target_pad)) > 1 - 1e-10
+
+        W_neg_i = Guppy._sqrt_u2(-Matrix{ComplexF64}(I, 2, 2))
+        @test norm(W_neg_i' * W_neg_i - I) < 1e-12
+        @test norm(W_neg_i * W_neg_i + I) < 1e-12
+
+        # 9. Noise model (Toffoli + leaked qubits) & local @guppy sibling scope
+        b_leak = Guppy.DFGBuilder(
+            Guppy.WireAllocator(), Guppy.HUGRType[], Guppy.HUGRType[]
+        )
+        lq1 = Guppy.op_qalloc!(b_leak)
+        lq2 = Guppy.op_qalloc!(b_leak)
+        lq3 = Guppy.op_qalloc!(b_leak)
+        lq1, lq2, lq3 = Guppy.emit_ext!(
+            b_leak, "tket.quantum", "Toffoli",
+            Guppy.Wire[lq1, lq2, lq3],
+            Guppy.HUGRType[
+                Guppy.HUGRQubit(), Guppy.HUGRQubit(), Guppy.HUGRQubit()
+            ]
+        )
+        # Apply X/H after leakage; leaked qubits must remain inert
+        lq2 = Guppy.op_1q!(b_leak, "X", lq2)
+        lq2 = Guppy.op_1q!(b_leak, "H", lq2)
+        for (tag, lw) in (("l1", lq1), ("l2", lq2), ("l3", lq3))
+            lf = Guppy.emit_ext!(
+                b_leak, "tket.qsystem.helios", "LazyMeasureLeaked",
+                Guppy.Wire[lw],
+                Guppy.HUGRType[Guppy.HUGRFuture(Guppy.HUGRInt64)];
+                ordered = true
+            )[1]
+            lv = Guppy.op_future_read!(b_leak, lf)
+            Guppy.op_result_int!(b_leak, tag, lv)
+        end
+        Guppy.finish_dfg!(b_leak, Guppy.Wire[])
+        pkg_leak = HUGRPackage(HUGRModule("leak_tof", Guppy.FuncDefn[
+            Guppy.FuncDefn(
+                "main", "leak_tof", true, true,
+                Guppy.HUGRType[], Guppy.HUGRType[], b_leak.dfg
+            )
+        ]))
+        res_leak = simulate(
+            pkg_leak; shots = 5,
+            noise = NoiseModel(p_leak = 1.0), rng = MersenneTwister(25)
+        )
+        for shot in res_leak
+            d = Dict(shot)
+            @test d["l1"] == Int64(2)
+            @test d["l2"] == Int64(2)
+            @test d["l3"] == Int64(2)
+        end
+
+        # Verify a leaked qubit does not undergo coherent evolution on X gate
+        sv_lk = Guppy.DynamicStatevector()
+        qa = Guppy.sv_alloc!(sv_lk)
+        push!(sv_lk.leaked, qa.id)
+        st_before = copy(sv_lk.state)
+        Guppy.sv_apply_1q!(sv_lk, qa, Guppy._SIM_X_T...)
+        @test sv_lk.state == st_before
+
+        # Local @guppy sibling and self-recursive calls inside @testset
+        @guppy function local_sib_helper(q::Qubit)
+            x(q)
+        end
+        @guppy function local_sib_rec(n::Int)::Int
+            if n <= 0
+                return 0
+            end
+            return n + local_sib_rec(n - 1)
+        end
+        @guppy function local_sib_main()
+            q = qubit()
+            local_sib_helper(q)
+            result("q", measure(q))
+            result("sum", local_sib_rec(4))
+        end
+        d_ls = Dict(simulate(local_sib_main; shots = 1)[1])
+        @test d_ls["q"] == true
+        @test d_ls["sum"] == 10
+    end
+
     @testset "Package Hygiene" begin
         @test isempty(Test.detect_ambiguities(Guppy))
         @test isempty(Test.detect_unbound_args(Guppy))

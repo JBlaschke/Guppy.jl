@@ -252,11 +252,144 @@ function _split_ext_op(qname::String)::Tuple{String,String}
     return (base[1:(dot - 1)], base[(dot + 1):end])
 end
 
-function _parse_wire_id(sym)::Int
+struct _DecodeCtx
+    canonical::Bool
+    next_id::Ref{Int}
+end
+
+function _uses_canonical_positive_links(forms)::Bool
+    for form in forms
+        if form isa SexpSym
+            name = form.name
+            if startswith(name, "%")
+                startswith(name, "%_") || return false
+                n = tryparse(Int, name[3:end])
+                (n !== nothing && n >= 1) || return false
+            end
+        elseif form isa SexpList || form isa SexpVec
+            _uses_canonical_positive_links(form.items) || return false
+        end
+    end
+    return true
+end
+
+function _parse_link_id!(
+            sym, ctx::_DecodeCtx, link_map::Dict{String,Int}
+        )::Int
     sym isa SexpSym || error("Expected wire symbol, got $(repr(sym))")
-    startswith(sym.name, "%_") ||
-        error("Expected wire '%_<id>', got $(repr(sym.name))")
-    return parse(Int, sym.name[3:end])
+    if ctx.canonical
+        startswith(sym.name, "%_") ||
+            error("Expected wire '%_<id>', got $(repr(sym.name))")
+        return parse(Int, sym.name[3:end])
+    end
+    startswith(sym.name, "%") ||
+        error("Expected link symbol '%...', got $(repr(sym.name))")
+    return get!(link_map, sym.name) do
+        id = ctx.next_id[]
+        ctx.next_id[] += 1
+        return id
+    end
+end
+
+function _node_inputs(nd::DFGNode)::Vector{Wire}
+    if nd isa ExtOpNode || nd isa CallNode || nd isa CFGNode
+        return nd.inputs
+    end
+    return Wire[]
+end
+
+function _node_outputs(nd::DFGNode)::Vector{Wire}
+    if nd isa LoadConstNode
+        return Wire[nd.output]
+    elseif nd isa ExtOpNode || nd isa CallNode || nd isa CFGNode
+        return nd.outputs
+    end
+    return Wire[]
+end
+
+function _toposort_dfg_nodes(
+            in_ids::Vector{Int}, nodes::Vector{DFGNode},
+            order_edges::Vector{Tuple{Int,Int}}
+        )::Vector{DFGNode}
+    n = length(nodes)
+    n <= 1 && return nodes
+
+    # Fast path: keep original order intact if already topologically valid.
+    defined = Set{Int}(in_ids)
+    key_to_idx = Dict{Int,Int}()
+    already_sorted = true
+    for (i, nd) in enumerate(nodes)
+        for w in _node_inputs(nd)
+            if !(w.id in defined)
+                already_sorted = false
+                break
+            end
+        end
+        already_sorted || break
+        for w in _node_outputs(nd)
+            push!(defined, w.id)
+        end
+        nd.order_key !== nothing && (key_to_idx[nd.order_key] = i)
+    end
+    if already_sorted
+        for (src, dst) in order_edges
+            if haskey(key_to_idx, src) && haskey(key_to_idx, dst) &&
+                    key_to_idx[src] >= key_to_idx[dst]
+                already_sorted = false
+                break
+            end
+        end
+    end
+    already_sorted && return nodes
+
+    producer = Dict{Int,Int}()
+    empty!(key_to_idx)
+    for (i, nd) in enumerate(nodes)
+        for w in _node_outputs(nd)
+            producer[w.id] = i
+        end
+        nd.order_key !== nothing && (key_to_idx[nd.order_key] = i)
+    end
+
+    adj = [Set{Int}() for _ in 1:n]
+    indeg = zeros(Int, n)
+    function add_edge!(u::Int, v::Int)
+        if u != v && !(v in adj[u])
+            push!(adj[u], v)
+            indeg[v] += 1
+        end
+    end
+
+    for (i, nd) in enumerate(nodes)
+        for w in _node_inputs(nd)
+            if haskey(producer, w.id)
+                add_edge!(producer[w.id], i)
+            end
+        end
+    end
+    for (src, dst) in order_edges
+        if haskey(key_to_idx, src) && haskey(key_to_idx, dst)
+            add_edge!(key_to_idx[src], key_to_idx[dst])
+        end
+    end
+
+    ready = Int[i for i in 1:n if indeg[i] == 0]
+    sorted = DFGNode[]
+    sizehint!(sorted, n)
+    while !isempty(ready)
+        min_pos = argmin(ready)
+        u = ready[min_pos]
+        deleteat!(ready, min_pos)
+        push!(sorted, nodes[u])
+        for v in adj[u]
+            indeg[v] -= 1
+            indeg[v] == 0 && push!(ready, v)
+        end
+    end
+    if length(sorted) != n
+        error("Cycle detected while topologically sorting DFG nodes")
+    end
+    return sorted
 end
 
 function _parse_int_sym(sym)::Int
@@ -353,7 +486,7 @@ function _decode_type_arg(form)::TypeArg
 end
 
 function _decode_const_term(form::SexpList)::HUGRConst
-    head = (form.items[1]::SexpSym).name
+    head = _strip_version((form.items[1]::SexpSym).name)
     if head == "core.const.adt"
         variants = (form.items[2]::SexpVec).items
         n_var = length(variants)
@@ -383,16 +516,22 @@ function _decode_const_term(form::SexpList)::HUGRConst
     end
 end
 
-function _decode_dfg(form::SexpList, in_types::Vector{HUGRType},
-            out_types::Vector{HUGRType}
+function _decode_dfg(
+            form::SexpList, in_types::Vector{HUGRType},
+            out_types::Vector{HUGRType}, ctx::_DecodeCtx
         )::DFGRegion
+    wire_map = Dict{String,Int}()
     idx = 2
     in_ids = Int[]
     out_ids = Int[]
     if idx <= length(form.items) && form.items[idx] isa SexpVec
-        in_ids = Int[_parse_wire_id(x) for x in (form.items[idx]::SexpVec).items]
+        in_ids = Int[
+            _parse_link_id!(x, ctx, wire_map)
+            for x in (form.items[idx]::SexpVec).items
+        ]
         out_ids = Int[
-            _parse_wire_id(x) for x in (form.items[idx + 1]::SexpVec).items
+            _parse_link_id!(x, ctx, wire_map)
+            for x in (form.items[idx + 1]::SexpVec).items
         ]
         idx += 2
     end
@@ -412,17 +551,21 @@ function _decode_dfg(form::SexpList, in_types::Vector{HUGRType},
         if ih isa SexpSym && ih.name == "signature"
             dfg_in_types, dfg_out_types = _decode_sig_meta(item)
         elseif ih isa SexpSym && ih.name == "meta"
-            meta_body = item.items[2]::SexpList
-            mhead = (meta_body.items[1]::SexpSym).name
-            if mhead == "core.order_hint.input_key"
-                input_ok = _parse_int_sym(meta_body.items[2])
-            elseif mhead == "core.order_hint.output_key"
-                output_ok = _parse_int_sym(meta_body.items[2])
-            elseif mhead == "core.order_hint.order"
-                push!(order_edges, (
-                    _parse_int_sym(meta_body.items[2]),
-                    _parse_int_sym(meta_body.items[3])
-                ))
+            if length(item.items) >= 2 && item.items[2] isa SexpList
+                meta_body = item.items[2]::SexpList
+                if !isempty(meta_body.items) && meta_body.items[1] isa SexpSym
+                    mhead = (meta_body.items[1]::SexpSym).name
+                    if mhead == "core.order_hint.input_key"
+                        input_ok = _parse_int_sym(meta_body.items[2])
+                    elseif mhead == "core.order_hint.output_key"
+                        output_ok = _parse_int_sym(meta_body.items[2])
+                    elseif mhead == "core.order_hint.order"
+                        push!(order_edges, (
+                            _parse_int_sym(meta_body.items[2]),
+                            _parse_int_sym(meta_body.items[3])
+                        ))
+                    end
+                end
             end
         else
             push!(nodes_forms, item)
@@ -438,9 +581,10 @@ function _decode_dfg(form::SexpList, in_types::Vector{HUGRType},
 
     nodes = DFGNode[]
     for nf in nodes_forms
-        node = _decode_node(nf, wire_types)
+        node = _decode_node(nf, wire_types, ctx, wire_map)
         push!(nodes, node)
     end
+    nodes = _toposort_dfg_nodes(in_ids, nodes, order_edges)
 
     out_wires = Wire[Wire(wid, wire_types[wid]) for wid in out_ids]
     return DFGRegion(
@@ -456,19 +600,28 @@ function _extract_node_meta(items::Vector{Any}, start_idx::Int)
     extra = SexpList[]
     for k in start_idx:length(items)
         it = items[k]::SexpList
+        isempty(it.items) && continue
         ih = it.items[1]
         if ih isa SexpSym && ih.name == "signature"
-            sig_body = it.items[2]::SexpList
-            sh = (sig_body.items[1]::SexpSym).name
-            if sh == "core.fn"
-                in_types, out_types = _decode_fn_sig(sig_body)
+            if length(it.items) >= 2 && it.items[2] isa SexpList
+                sig_body = it.items[2]::SexpList
+                if !isempty(sig_body.items) && sig_body.items[1] isa SexpSym &&
+                        (sig_body.items[1]::SexpSym).name == "core.fn"
+                    in_types, out_types = _decode_fn_sig(sig_body)
+                else
+                    push!(extra, it)
+                end
             else
                 push!(extra, it)
             end
         elseif ih isa SexpSym && ih.name == "meta"
-            meta_body = it.items[2]::SexpList
-            if (meta_body.items[1]::SexpSym).name == "core.order_hint.key"
-                order_key = _parse_int_sym(meta_body.items[2])
+            if length(it.items) >= 2 && it.items[2] isa SexpList
+                meta_body = it.items[2]::SexpList
+                if !isempty(meta_body.items) && meta_body.items[1] isa SexpSym &&
+                        (meta_body.items[1]::SexpSym).name ==
+                        "core.order_hint.key"
+                    order_key = _parse_int_sym(meta_body.items[2])
+                end
             end
         else
             push!(extra, it)
@@ -477,10 +630,17 @@ function _extract_node_meta(items::Vector{Any}, start_idx::Int)
     return in_types, out_types, order_key, extra
 end
 
-function _decode_node(nf::SexpList, wire_types::Dict{Int,HUGRType})::DFGNode
+function _decode_node(
+            nf::SexpList, wire_types::Dict{Int,HUGRType},
+            ctx::_DecodeCtx, wire_map::Dict{String,Int}
+        )::DFGNode
     head = nf.items[1]
-    in_ids = Int[_parse_wire_id(x) for x in (nf.items[2]::SexpVec).items]
-    out_ids = Int[_parse_wire_id(x) for x in (nf.items[3]::SexpVec).items]
+    in_ids = Int[
+        _parse_link_id!(x, ctx, wire_map) for x in (nf.items[2]::SexpVec).items
+    ]
+    out_ids = Int[
+        _parse_link_id!(x, ctx, wire_map) for x in (nf.items[3]::SexpVec).items
+    ]
     in_types, out_types, order_key, extra = _extract_node_meta(nf.items, 4)
 
     in_wires = Wire[Wire(wid, ty) for (wid, ty) in zip(in_ids, in_types)]
@@ -491,14 +651,19 @@ function _decode_node(nf::SexpList, wire_types::Dict{Int,HUGRType})::DFGNode
     end
 
     if head isa SexpSym && head.name == "cfg"
+        ctrl_map = Dict{String,Int}()
         inner_cfg = extra[1]
-        entry_ctrl = _parse_wire_id((inner_cfg.items[2]::SexpVec).items[1])
-        exit_ctrl = _parse_wire_id((inner_cfg.items[3]::SexpVec).items[1])
+        entry_ctrl = _parse_link_id!(
+            (inner_cfg.items[2]::SexpVec).items[1], ctx, ctrl_map
+        )
+        exit_ctrl = _parse_link_id!(
+            (inner_cfg.items[3]::SexpVec).items[1], ctx, ctrl_map
+        )
         blocks = BasicBlock[]
         for k in 4:length(inner_cfg.items)
             it = inner_cfg.items[k]::SexpList
             (it.items[1]::SexpSym).name == "block" || continue
-            push!(blocks, _decode_block(it))
+            push!(blocks, _decode_block(it, ctx, ctrl_map))
         end
         return CFGNode(
             in_wires, out_wires, in_types, out_types,
@@ -533,9 +698,16 @@ function _decode_node(nf::SexpList, wire_types::Dict{Int,HUGRType})::DFGNode
     end
 end
 
-function _decode_block(bf::SexpList)::BasicBlock
-    ctrl_in = _parse_wire_id((bf.items[2]::SexpVec).items[1])
-    ctrl_outs = Int[_parse_wire_id(x) for x in (bf.items[3]::SexpVec).items]
+function _decode_block(
+            bf::SexpList, ctx::_DecodeCtx, ctrl_map::Dict{String,Int}
+        )::BasicBlock
+    ctrl_in = _parse_link_id!(
+        (bf.items[2]::SexpVec).items[1], ctx, ctrl_map
+    )
+    ctrl_outs = Int[
+        _parse_link_id!(x, ctx, ctrl_map)
+        for x in (bf.items[3]::SexpVec).items
+    ]
     in_types = HUGRType[]
     branch_types = Vector{HUGRType}[]
     dfg_form = nothing
@@ -556,11 +728,11 @@ function _decode_block(bf::SexpList)::BasicBlock
         end
     end
     dfg_form === nothing && error("BasicBlock missing inner dfg")
-    dfg = _decode_dfg(dfg_form, in_types, HUGRType[])
+    dfg = _decode_dfg(dfg_form, in_types, HUGRType[], ctx)
     return BasicBlock(ctrl_in, ctrl_outs, in_types, branch_types, dfg)
 end
 
-function _decode_func(ff::SexpList)::FuncDefn
+function _decode_func(ff::SexpList, ctx::_DecodeCtx)::FuncDefn
     vis = (ff.items[2]::SexpSym).name
     is_public = vis == "public"
     sym = (ff.items[3]::SexpSym).name
@@ -571,12 +743,13 @@ function _decode_func(ff::SexpList)::FuncDefn
     for k in 5:length(ff.items)
         it = ff.items[k]::SexpList
         ih = (it.items[1]::SexpSym).name
-        if ih == "meta"
+        if ih == "meta" && length(it.items) >= 2
             meta_body = it.items[2]
             if meta_body isa SexpSym && meta_body.name == "core.entrypoint"
                 entrypoint = true
-            elseif meta_body isa SexpList &&
-                   (meta_body.items[1]::SexpSym).name == "core.title"
+            elseif meta_body isa SexpList && !isempty(meta_body.items) &&
+                    meta_body.items[1] isa SexpSym &&
+                    (meta_body.items[1]::SexpSym).name == "core.title"
                 title = meta_body.items[2]::String
             end
         elseif ih == "dfg"
@@ -584,7 +757,7 @@ function _decode_func(ff::SexpList)::FuncDefn
         end
     end
     dfg_form === nothing && error("FuncDefn $sym missing body dfg")
-    body = _decode_dfg(dfg_form, in_types, out_types)
+    body = _decode_dfg(dfg_form, in_types, out_types, ctx)
     return FuncDefn(sym, title, is_public, entrypoint, in_types, out_types, body)
 end
 
@@ -600,6 +773,7 @@ into a [`HUGRPackage`](@ref).
 """
 function from_sexp(sexp::AbstractString; validate_pkg::Bool = true)::HUGRPackage
     forms = _parse_all_sexps(sexp)
+    ctx = _DecodeCtx(_uses_canonical_positive_links(forms), Ref(1))
     mod_name = "main"
     gen_name = "Guppy.jl"
     gen_ver  = "0.1.0"
@@ -611,29 +785,34 @@ function from_sexp(sexp::AbstractString; validate_pkg::Bool = true)::HUGRPackage
         if head == "hugr" || head == "mod"
             continue
         elseif head == "meta"
-            meta_body = form.items[2]::SexpList
-            mhead = (meta_body.items[1]::SexpSym).name
-            if mhead == "compat.meta_json"
-                key = meta_body.items[2]::String
-                val = meta_body.items[3]::String
-                if key == "name"
-                    trimmed = strip(val)
-                    if startswith(trimmed, '"') && endswith(trimmed, '"')
-                        mod_name = _unescape_json_string(
-                            trimmed[2:(end - 1)]
-                        )
-                    else
-                        mod_name = String(trimmed)
+            if length(form.items) >= 2 && form.items[2] isa SexpList
+                meta_body = form.items[2]::SexpList
+                if !isempty(meta_body.items) && meta_body.items[1] isa SexpSym
+                    mhead = (meta_body.items[1]::SexpSym).name
+                    if mhead == "compat.meta_json"
+                        key = meta_body.items[2]::String
+                        val = meta_body.items[3]::String
+                        if key == "name"
+                            trimmed = strip(val)
+                            if startswith(trimmed, '"') &&
+                                    endswith(trimmed, '"')
+                                mod_name = _unescape_json_string(
+                                    trimmed[2:(end - 1)]
+                                )
+                            else
+                                mod_name = String(trimmed)
+                            end
+                        elseif key == "core.generator"
+                            gn = _extract_json_string_field(val, "name")
+                            gv = _extract_json_string_field(val, "version")
+                            gn !== nothing && (gen_name = gn)
+                            gv !== nothing && (gen_ver = gv)
+                        end
                     end
-                elseif key == "core.generator"
-                    gn = _extract_json_string_field(val, "name")
-                    gv = _extract_json_string_field(val, "version")
-                    gn !== nothing && (gen_name = gn)
-                    gv !== nothing && (gen_ver = gv)
                 end
             end
         elseif head == "define-func"
-            push!(funcs, _decode_func(form))
+            push!(funcs, _decode_func(form, ctx))
         end
     end
 

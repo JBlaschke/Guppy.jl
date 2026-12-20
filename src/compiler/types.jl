@@ -156,6 +156,16 @@ struct GuppyFunction
     body::Expr
     mod::Module
     line::Union{LineNumberNode,Nothing}
+    locals::Dict{Symbol,Any}
+end
+
+function GuppyFunction(
+            name::Symbol, params::Vector{GuppyParam}, return_type_expr,
+            body::Expr, mod::Module, line::Union{LineNumberNode,Nothing}
+        )
+    return GuppyFunction(
+        name, params, return_type_expr, body, mod, line, Dict{Symbol,Any}()
+    )
 end
 
 function Base.show(io::IO, f::GuppyFunction)

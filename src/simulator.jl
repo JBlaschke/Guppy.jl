@@ -60,6 +60,7 @@ function sv_apply_1q!(
             u00::ComplexF64, u01::ComplexF64,
             u10::ComplexF64, u11::ComplexF64
         )
+    !isempty(sv.leaked) && (q.id in sv.leaked) && return
     pos = sv.qid_to_pos[q.id]
     step = 1 << pos
     stride = step << 1
@@ -114,6 +115,9 @@ function sv_apply_ctrl_1q!(
             u00::ComplexF64, u01::ComplexF64,
             u10::ComplexF64, u11::ComplexF64
         )
+    if !isempty(sv.leaked) && (c.id in sv.leaked || t.id in sv.leaked)
+        return
+    end
     pc    = sv.qid_to_pos[c.id]
     pt    = sv.qid_to_pos[t.id]
     cmask = 1 << pc
@@ -142,6 +146,10 @@ end
 function sv_apply_toffoli!(
             sv::DynamicStatevector, c1::SimQubit, c2::SimQubit, t::SimQubit
         )
+    if !isempty(sv.leaked) &&
+            (c1.id in sv.leaked || c2.id in sv.leaked || t.id in sv.leaked)
+        return
+    end
     m1   = 1 << sv.qid_to_pos[c1.id]
     m2   = 1 << sv.qid_to_pos[c2.id]
     mt   = 1 << sv.qid_to_pos[t.id]
@@ -160,6 +168,9 @@ end
 function sv_apply_zz_phase!(
             sv::DynamicStatevector, q1::SimQubit, q2::SimQubit, θ_rad::Float64
         )
+    if !isempty(sv.leaked) && (q1.id in sv.leaked || q2.id in sv.leaked)
+        return
+    end
     m1     = 1 << sv.qid_to_pos[q1.id]
     m2     = 1 << sv.qid_to_pos[q2.id]
     p_same = exp(-0.5im * θ_rad)
@@ -240,8 +251,31 @@ function _apply_noise_2q!(
         k = rand(rng, 1:15)
         p1 = k & 0x03
         p2 = k >> 2
-        _apply_pauli_idx!(sv, q1, p1)
-        _apply_pauli_idx!(sv, q2, p2)
+        !(q1.id in sv.leaked) && _apply_pauli_idx!(sv, q1, p1)
+        !(q2.id in sv.leaked) && _apply_pauli_idx!(sv, q2, p2)
+    end
+end
+
+function _apply_noise_3q!(
+            sv::DynamicStatevector,
+            q1::SimQubit, q2::SimQubit, q3::SimQubit,
+            noise::Union{NoiseModel,Nothing}, rng::AbstractRNG
+        )
+    noise === nothing && return
+    if noise.p_leak > 0.0
+        rand(rng) < noise.p_leak && push!(sv.leaked, q1.id)
+        rand(rng) < noise.p_leak && push!(sv.leaked, q2.id)
+        rand(rng) < noise.p_leak && push!(sv.leaked, q3.id)
+    end
+    if noise.p2q > 0.0 && rand(rng) < noise.p2q
+        # Uniform over 63 non-identity 3-qubit Paulis: k ∈ 1:63
+        k = rand(rng, 1:63)
+        p1 = k & 0x03
+        p2 = (k >> 2) & 0x03
+        p3 = (k >> 4) & 0x03
+        !(q1.id in sv.leaked) && _apply_pauli_idx!(sv, q1, p1)
+        !(q2.id in sv.leaked) && _apply_pauli_idx!(sv, q2, p2)
+        !(q3.id in sv.leaked) && _apply_pauli_idx!(sv, q3, p3)
     end
 end
 
@@ -513,7 +547,7 @@ function _eval_ext_op!(
             return Any[ins[1], ins[2]]
         elseif op == "Toffoli"
             sv_apply_toffoli!(sv, ins[1], ins[2], ins[3])
-            _apply_noise_2q!(sv, ins[1], ins[3], noise, ctx.rng)
+            _apply_noise_3q!(sv, ins[1], ins[2], ins[3], noise, ctx.rng)
             return Any[ins[1], ins[2], ins[3]]
         elseif op == "MeasureFree"
             bit = _sv_sample_and_project!(
@@ -751,9 +785,24 @@ end
 # Deterministic Prefix Caching & Terminal Measurement CDF Sampling
 # ---------------------------------------------------------------------------
 
-function _is_stochastic_op(nd::DFGNode)::Bool
-    if nd isa CFGNode || nd isa CallNode
+function _is_stochastic_op(
+            nd::DFGNode,
+            funcs::Dict{String,FuncDefn} = Dict{String,FuncDefn}(),
+            visiting::Set{String}        = Set{String}()
+        )::Bool
+    if nd isa CFGNode
         return true
+    elseif nd isa CallNode
+        if !haskey(funcs, nd.func_sym) || nd.func_sym in visiting
+            return true
+        end
+        push!(visiting, nd.func_sym)
+        stoch = any(
+            sub -> _is_stochastic_op(sub, funcs, visiting),
+            funcs[nd.func_sym].body.nodes
+        )
+        delete!(visiting, nd.func_sym)
+        return stoch
     elseif nd isa ExtOpNode
         ext, op = nd.extension, nd.name
         if ext == "tket.quantum" &&
@@ -782,9 +831,10 @@ function _is_terminal_measurement_suffix(
         elseif nd isa ExtOpNode
             ext, op = nd.extension, nd.name
             if ext == "tket.quantum"
-                op == "MeasureFree" || return false
+                op in ("MeasureFree", "QFree") || return false
             elseif ext == "tket.qsystem.helios"
-                op in ("LazyMeasure", "FutureToMeasurement") || return false
+                op in ("LazyMeasure", "FutureToMeasurement", "QFree") ||
+                    return false
             elseif ext == "tket.measurement" || ext == "tket.futures" ||
                     ext == "tket.result" || ext == "collections.array" ||
                     ext == "logic" || ext == "arithmetic.int" ||
@@ -801,7 +851,8 @@ end
 function _sample_terminal_cdf_shots(
             prefix_sv::DynamicStatevector, prefix_env::Vector{Any},
             ep::FuncDefn, start_idx::Int,
-            shots::Int, rng::AbstractRNG
+            shots::Int, rng::AbstractRNG,
+            params::Dict{String,Float64} = Dict{String,Float64}()
         )::Vector{Vector{Pair{String,Any}}}
     # Build CDF over computational basis states of prefix_sv once
     amps = prefix_sv.state
@@ -857,6 +908,9 @@ function _sample_terminal_cdf_shots(
                     continue
                 elseif ext == "collections.array" && op == "new_array"
                     env[nd.outputs[1].id] = Any[env[w.id] for w in nd.inputs]
+                elseif (ext == "tket.quantum" ||
+                        ext == "tket.qsystem.helios") && op == "QFree"
+                    continue
                 elseif ext == "tket.result"
                     tag = (nd.args[1]::StringArg).s
                     val = env[nd.inputs[1].id]
@@ -876,7 +930,8 @@ function _sample_terminal_cdf_shots(
                     end
                 else
                     dummy_ctx = SimContext(
-                        prefix_sv, Dict{String,FuncDefn}(), rng, res_buf
+                        prefix_sv, Dict{String,FuncDefn}(), rng, res_buf;
+                        params = params
                     )
                     ins = Any[env[w.id] for w in nd.inputs]
                     outs = _eval_ext_op!(dummy_ctx, nd, ins)
@@ -965,7 +1020,7 @@ function simulate(
     # Deterministic prefix caching (exact noiseless multi-shot acceleration)
     if noise === nothing && shots > 1
         nodes = ep.body.nodes
-        split_idx = findfirst(_is_stochastic_op, nodes)
+        split_idx = findfirst(nd -> _is_stochastic_op(nd, funcs), nodes)
         if split_idx === nothing
             # Purely deterministic circuit (no measurements/results/CFGs)
             ctx = SimContext(
@@ -986,7 +1041,7 @@ function simulate(
             end
             if _is_terminal_measurement_suffix(nodes, split_idx)
                 return SimulationResult(_sample_terminal_cdf_shots(
-                    prefix_sv, prefix_env, ep, split_idx, shots, rng
+                    prefix_sv, prefix_env, ep, split_idx, shots, rng, pmap
                 ))
             else
                 all_shots = Vector{Vector{Pair{String,Any}}}(undef, shots)

@@ -43,6 +43,35 @@ function _const_angle_map(nodes::Vector{DFGNode})::Dict{Int,Float64}
     return cmap
 end
 
+function _max_dfg_id(dfg::DFGRegion)::Int
+    mx = 0
+    for w in dfg.inputs
+        mx = max(mx, w.id)
+    end
+    for nd in dfg.nodes
+        if nd isa ExtOpNode || nd isa CallNode
+            for w in nd.outputs
+                mx = max(mx, w.id)
+            end
+        elseif nd isa CFGNode
+            for w in nd.outputs
+                mx = max(mx, w.id)
+            end
+            mx = max(mx, nd.entry_ctrl, nd.exit_ctrl)
+            for blk in nd.blocks
+                mx = max(mx, blk.ctrl_in)
+                for c in blk.ctrl_outs
+                    mx = max(mx, c)
+                end
+                mx = max(mx, _max_dfg_id(blk.dfg))
+            end
+        elseif nd isa LoadConstNode
+            mx = max(mx, nd.output.id)
+        end
+    end
+    return mx
+end
+
 function _peephole_once(dfg::DFGRegion)::Tuple{DFGRegion,Bool}
     nodes = copy(dfg.nodes)
     cmap  = _const_angle_map(nodes)
@@ -60,23 +89,12 @@ function _peephole_once(dfg::DFGRegion)::Tuple{DFGRegion,Bool}
     # Track the most recent unremoved, non-ordered gate index touching each
     # active qubit wire (keyed by resolved wire ID).
     last_on_q = Dict{Int,Int}()
+    replacements = Dict{Int,Vector{DFGNode}}()
     changed = false
 
     # Collect extra LoadConstNodes to prepend when merging rotations
     extra_consts = LoadConstNode[]
-    next_wid = 0
-    for w in dfg.inputs
-        next_wid = max(next_wid, w.id)
-    end
-    for nd in nodes
-        if nd isa ExtOpNode || nd isa CallNode || nd isa CFGNode
-            for w in nd.outputs
-                next_wid = max(next_wid, w.id)
-            end
-        elseif nd isa LoadConstNode
-            next_wid = max(next_wid, nd.output.id)
-        end
-    end
+    next_wid = _max_dfg_id(dfg)
 
     function fresh_const_wire!(c::HUGRConst)::Wire
         next_wid += 1
@@ -205,6 +223,194 @@ function _peephole_once(dfg::DFGRegion)::Tuple{DFGRegion,Bool}
             end
             delete!(last_on_q, qin)
             last_on_q[qout] = i
+
+        # Quantinuum Helios PhasedX(θ, ϕ): elide θ = 0 and merge matching/
+        # anti-parallel axes (ϕ₂ - ϕ₁ ≡ 0 or ±π mod 2π)
+        elseif ext == "tket.qsystem.helios" && op == "PhasedX"
+            qin  = resolve(nd.inputs[1].id)
+            θin  = resolve(nd.inputs[2].id)
+            ϕin  = resolve(nd.inputs[3].id)
+            qout = nd.outputs[1].id
+            half_p = Float64(π)
+            if haskey(cmap, θin)
+                θ_cur = _wrap_signed(cmap[θin], half_p)
+                if abs(θ_cur) < 1e-12
+                    removed[i] = true
+                    wire_alias[qout] = qin
+                    delete!(last_on_q, qin)
+                    changed = true
+                    continue
+                end
+                if haskey(cmap, ϕin)
+                    prev_i = get(last_on_q, qin, 0)
+                    if prev_i > 0 && !removed[prev_i]
+                        prev = nodes[prev_i]::ExtOpNode
+                        if prev.extension == ext && prev.name == "PhasedX"
+                            prev_θin = resolve(prev.inputs[2].id)
+                            prev_ϕin = resolve(prev.inputs[3].id)
+                            if haskey(cmap, prev_θin) && haskey(cmap, prev_ϕin)
+                                dϕ = _wrap_signed(
+                                    cmap[ϕin] - cmap[prev_ϕin], half_p
+                                )
+                                same_ax = abs(dϕ) < 1e-12
+                                anti_ax = abs(abs(dϕ) - half_p) < 1e-12
+                                if same_ax || anti_ax
+                                    θ_eff = same_ax ? θ_cur : -θ_cur
+                                    θ_sum = _wrap_signed(
+                                        cmap[prev_θin] + θ_eff, half_p
+                                    )
+                                    prev_qin = resolve(prev.inputs[1].id)
+                                    removed[prev_i] = true
+                                    delete!(last_on_q, qin)
+                                    if abs(θ_sum) < 1e-12
+                                        removed[i] = true
+                                        wire_alias[qout] = prev_qin
+                                    else
+                                        new_θw = fresh_const_wire!(
+                                            ConstFloat(θ_sum)
+                                        )
+                                        new_ϕw = fresh_const_wire!(
+                                            ConstFloat(cmap[prev_ϕin])
+                                        )
+                                        nodes[i] = ExtOpNode(
+                                            ext, op, nd.args,
+                                            Wire[
+                                                Wire(prev_qin, HUGRQubit()),
+                                                new_θw, new_ϕw
+                                            ],
+                                            nd.outputs, nd.in_types,
+                                            nd.out_types, nd.order_key
+                                        )
+                                        last_on_q[qout] = i
+                                    end
+                                    changed = true
+                                    continue
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            delete!(last_on_q, qin)
+            last_on_q[qout] = i
+
+        # Quantinuum Helios ZZPhase(θ): elide θ = 0, fuse adjacent pairs on
+        # the same qubits (symmetric), and lower θ = ±π to Rz(π) ⊗ Rz(π)
+        elseif ext == "tket.qsystem.helios" && op == "ZZPhase"
+            q1in  = resolve(nd.inputs[1].id)
+            q2in  = resolve(nd.inputs[2].id)
+            ain   = resolve(nd.inputs[3].id)
+            q1out = nd.outputs[1].id
+            q2out = nd.outputs[2].id
+            half_p = Float64(π)
+            if haskey(cmap, ain)
+                θ_cur = _wrap_signed(cmap[ain], half_p)
+                if abs(θ_cur) < 1e-12
+                    removed[i] = true
+                    wire_alias[q1out] = q1in
+                    wire_alias[q2out] = q2in
+                    delete!(last_on_q, q1in)
+                    delete!(last_on_q, q2in)
+                    changed = true
+                    continue
+                end
+                p1 = get(last_on_q, q1in, 0)
+                p2 = get(last_on_q, q2in, 0)
+                if p1 > 0 && p1 == p2 && !removed[p1]
+                    prev = nodes[p1]::ExtOpNode
+                    if prev.extension == ext && prev.name == "ZZPhase"
+                        prev_ain = resolve(prev.inputs[3].id)
+                        po1 = resolve(prev.outputs[1].id)
+                        po2 = resolve(prev.outputs[2].id)
+                        same_ord = (po1 == q1in && po2 == q2in)
+                        swap_ord = (po1 == q2in && po2 == q1in)
+                        if haskey(cmap, prev_ain) && (same_ord || swap_ord)
+                            merged_q1in = same_ord ?
+                                resolve(prev.inputs[1].id) :
+                                resolve(prev.inputs[2].id)
+                            merged_q2in = same_ord ?
+                                resolve(prev.inputs[2].id) :
+                                resolve(prev.inputs[1].id)
+                            θ_sum = _wrap_signed(
+                                cmap[prev_ain] + θ_cur, half_p
+                            )
+                            removed[p1] = true
+                            delete!(last_on_q, q1in)
+                            delete!(last_on_q, q2in)
+                            if abs(θ_sum) < 1e-12
+                                removed[i] = true
+                                wire_alias[q1out] = merged_q1in
+                                wire_alias[q2out] = merged_q2in
+                            elseif abs(abs(θ_sum) - half_p) < 1e-12
+                                pi_w = fresh_const_wire!(ConstFloat(half_p))
+                                rz_in_t = HUGRType[HUGRQubit(), HUGRFloat()]
+                                rz_out_t = HUGRType[HUGRQubit()]
+                                replacements[i] = DFGNode[
+                                    ExtOpNode(
+                                        ext, "Rz", TypeArg[],
+                                        Wire[
+                                            Wire(merged_q1in, HUGRQubit()),
+                                            pi_w
+                                        ],
+                                        Wire[nd.outputs[1]], rz_in_t, rz_out_t,
+                                        nothing
+                                    ),
+                                    ExtOpNode(
+                                        ext, "Rz", TypeArg[],
+                                        Wire[
+                                            Wire(merged_q2in, HUGRQubit()),
+                                            pi_w
+                                        ],
+                                        Wire[nd.outputs[2]], rz_in_t, rz_out_t,
+                                        nothing
+                                    )
+                                ]
+                            else
+                                new_aw = fresh_const_wire!(ConstFloat(θ_sum))
+                                nodes[i] = ExtOpNode(
+                                    ext, op, nd.args,
+                                    Wire[
+                                        Wire(merged_q1in, HUGRQubit()),
+                                        Wire(merged_q2in, HUGRQubit()),
+                                        new_aw
+                                    ],
+                                    nd.outputs, nd.in_types, nd.out_types,
+                                    nd.order_key
+                                )
+                                last_on_q[q1out] = i
+                                last_on_q[q2out] = i
+                            end
+                            changed = true
+                            continue
+                        end
+                    end
+                end
+                if abs(abs(θ_cur) - half_p) < 1e-12
+                    pi_w = fresh_const_wire!(ConstFloat(half_p))
+                    rz_in_t = HUGRType[HUGRQubit(), HUGRFloat()]
+                    rz_out_t = HUGRType[HUGRQubit()]
+                    replacements[i] = DFGNode[
+                        ExtOpNode(
+                            ext, "Rz", TypeArg[],
+                            Wire[Wire(q1in, HUGRQubit()), pi_w],
+                            Wire[nd.outputs[1]], rz_in_t, rz_out_t, nothing
+                        ),
+                        ExtOpNode(
+                            ext, "Rz", TypeArg[],
+                            Wire[Wire(q2in, HUGRQubit()), pi_w],
+                            Wire[nd.outputs[2]], rz_in_t, rz_out_t, nothing
+                        )
+                    ]
+                    delete!(last_on_q, q1in)
+                    delete!(last_on_q, q2in)
+                    changed = true
+                    continue
+                end
+            end
+            delete!(last_on_q, q1in)
+            delete!(last_on_q, q2in)
+            last_on_q[q1out] = i
+            last_on_q[q2out] = i
         else
             for w in nd.inputs
                 w.ty == HUGRQubit() && delete!(last_on_q, resolve(w.id))
@@ -220,6 +426,20 @@ function _peephole_once(dfg::DFGRegion)::Tuple{DFGRegion,Bool}
     append!(surviving, extra_consts)
     for i in 1:n
         removed[i] && continue
+        if haskey(replacements, i)
+            for rnd in replacements[i]
+                if rnd isa ExtOpNode
+                    new_ins = Wire[Wire(resolve(w.id), w.ty) for w in rnd.inputs]
+                    push!(surviving, ExtOpNode(
+                        rnd.extension, rnd.name, rnd.args, new_ins,
+                        rnd.outputs, rnd.in_types, rnd.out_types, rnd.order_key
+                    ))
+                else
+                    push!(surviving, rnd)
+                end
+            end
+            continue
+        end
         nd = nodes[i]
         if nd isa ExtOpNode
             new_ins = Wire[Wire(resolve(w.id), w.ty) for w in nd.inputs]
@@ -448,15 +668,23 @@ function _to_helios_dfg(dfg::DFGRegion, alloc::WireAllocator)::DFGRegion
             end
         elseif nd isa CFGNode
             ins = Wire[wmap[w.id] for w in nd.inputs]
+            ctrl_map = Dict{Int,Int}()
+            map_ctrl(cid::Int) = get!(ctrl_map, cid) do
+                fresh_ctrl!(alloc)
+            end
+            new_entry = map_ctrl(nd.entry_ctrl)
+            new_exit  = map_ctrl(nd.exit_ctrl)
             new_blocks = BasicBlock[
                 BasicBlock(
-                    blk.ctrl_in, blk.ctrl_outs, blk.in_types, blk.branch_types,
+                    map_ctrl(blk.ctrl_in),
+                    Int[map_ctrl(c) for c in blk.ctrl_outs],
+                    blk.in_types, blk.branch_types,
                     _to_helios_dfg(blk.dfg, alloc)
                 )
                 for blk in nd.blocks
             ]
             outs = emit_cfg!(
-                b, ins, nd.out_types, nd.entry_ctrl, nd.exit_ctrl,
+                b, ins, nd.out_types, new_entry, new_exit,
                 new_blocks; ordered = (nd.order_key !== nothing)
             )
             for (ow, nw) in zip(nd.outputs, outs)
@@ -616,18 +844,18 @@ native operations (`tket.qsystem.helios`: `PhasedX`, `Rz`, `ZZPhase`, `Reset`,
 function to_helios(
             pkg::HUGRPackage; optimize_result::Bool = true
         )::HUGRPackage
-    validate(pkg)
+    src = optimize_result ? optimize(pkg) : (validate(pkg); pkg)
     alloc = WireAllocator()
     new_funcs = FuncDefn[
         FuncDefn(
             f.sym, f.title, f.public, f.entrypoint,
             f.in_types, f.out_types, _to_helios_dfg(f.body, alloc)
         )
-        for f in pkg.mod.functions
+        for f in src.mod.functions
     ]
     out = HUGRPackage(
-        HUGRModule(pkg.mod.name, new_funcs),
-        pkg.generator_name, pkg.generator_version
+        HUGRModule(src.mod.name, new_funcs),
+        src.generator_name, src.generator_version
     )
     return optimize_result ? optimize(out) : (validate(out); out)
 end

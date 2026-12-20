@@ -467,13 +467,27 @@ function validate(pkg::HUGRPackage)
         ))
     end
     for f in pkg.mod.functions
-        _validate_dfg(f.body, funcs, "function $(f.sym)")
+        wire_ids = Set{Int}()
+        ctrl_ids = Set{Int}()
+        _validate_dfg(
+            f.body, funcs, "function $(f.sym)", wire_ids, ctrl_ids
+        )
+        overlap = intersect(wire_ids, ctrl_ids)
+        if !isempty(overlap)
+            ids_str = sort!(collect(overlap))
+            throw(HUGRValidationError(
+                "function $(f.sym): wire and CFG control IDs collide on " *
+                "$ids_str"
+            ))
+        end
     end
     return true
 end
 
 function _validate_dfg(
-            dfg::DFGRegion, funcs::Dict{String,FuncDefn}, ctx::String
+            dfg::DFGRegion, funcs::Dict{String,FuncDefn}, ctx::String,
+            wire_ids::Set{Int} = Set{Int}(),
+            ctrl_ids::Set{Int} = Set{Int}()
         )
     defined = Dict{Int,HUGRType}()
     uses = Dict{Int,Int}()
@@ -498,6 +512,7 @@ function _validate_dfg(
         end
         defined[w.id] = t
         uses[w.id] = 0
+        push!(wire_ids, w.id)
     end
 
     for (idx, node) in enumerate(dfg.nodes)
@@ -512,12 +527,16 @@ function _validate_dfg(
             _register_outputs(
                 node.outputs, node.out_types, defined, uses, op_ctx
             )
+            for w in node.outputs
+                push!(wire_ids, w.id)
+            end
         elseif node isa LoadConstNode
             ct = const_type(node.value)
             _register_outputs(
                 Wire[node.output], HUGRType[ct],
                 defined, uses, "$ctx LoadConst"
             )
+            push!(wire_ids, node.output.id)
         elseif node isa CallNode
             if !haskey(funcs, node.func_sym)
                 throw(HUGRValidationError(
@@ -544,14 +563,22 @@ function _validate_dfg(
             _register_outputs(
                 node.outputs, node.out_types, defined, uses, call_ctx
             )
+            for w in node.outputs
+                push!(wire_ids, w.id)
+            end
         elseif node isa CFGNode
             _validate_inputs(
                 node.inputs, node.in_types, defined, uses, "$ctx CFG"
             )
-            _validate_cfg(node, funcs, "$ctx CFG#$idx")
+            _validate_cfg(
+                node, funcs, "$ctx CFG#$idx", wire_ids, ctrl_ids
+            )
             _register_outputs(
                 node.outputs, node.out_types, defined, uses, "$ctx CFG"
             )
+            for w in node.outputs
+                push!(wire_ids, w.id)
+            end
         end
     end
 
@@ -676,11 +703,15 @@ function _register_outputs(
 end
 
 function _validate_cfg(
-            cfg::CFGNode, funcs::Dict{String,FuncDefn}, ctx::String
+            cfg::CFGNode, funcs::Dict{String,FuncDefn}, ctx::String,
+            wire_ids::Set{Int} = Set{Int}(),
+            ctrl_ids::Set{Int} = Set{Int}()
         )
     if isempty(cfg.blocks)
         throw(HUGRValidationError("$ctx: CFG has no basic blocks"))
     end
+    push!(ctrl_ids, cfg.entry_ctrl)
+    push!(ctrl_ids, cfg.exit_ctrl)
     block_by_ctrl = Dict{Int,BasicBlock}()
     for b in cfg.blocks
         if haskey(block_by_ctrl, b.ctrl_in)
@@ -689,6 +720,15 @@ function _validate_cfg(
             ))
         end
         block_by_ctrl[b.ctrl_in] = b
+        push!(ctrl_ids, b.ctrl_in)
+        for c in b.ctrl_outs
+            push!(ctrl_ids, c)
+        end
+    end
+    if haskey(block_by_ctrl, cfg.exit_ctrl)
+        throw(HUGRValidationError(
+            "$ctx: exit_ctrl %_$(cfg.exit_ctrl) collides with a block ctrl_in"
+        ))
     end
     if !haskey(block_by_ctrl, cfg.entry_ctrl)
         throw(HUGRValidationError(
@@ -762,6 +802,6 @@ function _validate_cfg(
                 ))
             end
         end
-        _validate_dfg(b.dfg, funcs, "$ctx block $bi")
+        _validate_dfg(b.dfg, funcs, "$ctx block $bi", wire_ids, ctrl_ids)
     end
 end

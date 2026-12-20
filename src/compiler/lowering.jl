@@ -46,20 +46,28 @@ mutable struct BlockState
     returned::Bool
     return_val::GValue
     in_runtime_branch::Bool
+    local_scope::Dict{Symbol,Any}
 end
 
 function BlockState(
             mc::ModuleCompiler, builder::DFGBuilder, source_mod::Module;
             line = nothing,
-            in_runtime_branch::Bool = false
+            in_runtime_branch::Bool = false,
+            local_scope::Dict{Symbol,Any} = Dict{Symbol,Any}()
         )
     return BlockState(
         mc, builder, Dict{Symbol,GValue}(),
         Dict{Int,Union{Wire,Nothing}}(), Dict{Int,String}(),
         Dict{Int,String}(), source_mod,
         Ref{Union{LineNumberNode,Nothing}}(line), false, UNIT_VAL,
-        in_runtime_branch
+        in_runtime_branch, local_scope
     )
+end
+
+function _func_local_scope(gf::GuppyFunction)::Dict{Symbol,Any}
+    scope = copy(gf.locals)
+    scope[gf.name] = gf
+    return scope
 end
 
 function _err(st::BlockState, msg::AbstractString)
@@ -360,30 +368,25 @@ function _assigned_vars(ex)
     return vars
 end
 
+function _collect_lhs_syms!(vars::Set{Symbol}, lhs)
+    if lhs isa Symbol
+        push!(vars, lhs)
+    elseif lhs isa Expr && lhs.head == :tuple
+        for a in lhs.args
+            _collect_lhs_syms!(vars, a)
+        end
+    elseif lhs isa Expr && lhs.head == :ref && lhs.args[1] isa Symbol
+        push!(vars, lhs.args[1])
+    end
+end
+
 function _collect_assigned!(vars::Set{Symbol}, ex)
     ex isa Expr || return
     h = ex.head
-    if h == :(=)
-        lhs = ex.args[1]
-        if lhs isa Symbol
-            push!(vars, lhs)
-        elseif lhs isa Expr && lhs.head == :tuple
-            for a in lhs.args
-                a isa Symbol && push!(vars, a)
-            end
-        elseif lhs isa Expr && lhs.head == :ref && lhs.args[1] isa Symbol
-            push!(vars, lhs.args[1])
-        end
-        _collect_assigned!(vars, ex.args[2])
-    elseif h in (
+    if h == :(=) || h in (
         :(+=), :(-=), :(*=), :(/=), :(÷=), :(%=), :(&=), :(|=), :(⊻=)
     )
-        lhs = ex.args[1]
-        if lhs isa Symbol
-            push!(vars, lhs)
-        elseif lhs isa Expr && lhs.head == :ref && lhs.args[1] isa Symbol
-            push!(vars, lhs.args[1])
-        end
+        _collect_lhs_syms!(vars, ex.args[1])
         _collect_assigned!(vars, ex.args[2])
     else
         for a in ex.args
@@ -1540,12 +1543,25 @@ function _eval_call!(st::BlockState, fn_expr, arg_exprs::Vector{Any})
             return HostVal(1:length(args[1].elems))
         elseif fn_expr == :first && length(args) == 1 &&
                 (args[1] isa RegVal || args[1] isa TupleVal)
-            return first(args[1].elems)
+            el = first(args[1].elems)
+            el isa MovedVar && _own_err(
+                st, "Use of moved qubit `$(el.name)`: $(el.reason)"
+            )
+            return el
         elseif fn_expr == :last && length(args) == 1 &&
                 (args[1] isa RegVal || args[1] isa TupleVal)
-            return last(args[1].elems)
+            el = last(args[1].elems)
+            el isa MovedVar && _own_err(
+                st, "Use of moved qubit `$(el.name)`: $(el.reason)"
+            )
+            return el
         elseif fn_expr == :reverse && length(args) == 1 &&
                 args[1] isa RegVal
+            for el in args[1].elems
+                el isa MovedVar && _own_err(
+                    st, "Use of moved qubit `$(el.name)`: $(el.reason)"
+                )
+            end
             return RegVal(reverse(args[1].elems))
         elseif fn_expr == :push! && length(args) == 2 &&
                 args[1] isa RegVal
@@ -1575,6 +1591,9 @@ function _resolve_callable(st::BlockState, fn_expr)
     if fn_expr isa Symbol
         if haskey(st.env, fn_expr) && st.env[fn_expr] isa HostVal
             return st.env[fn_expr].val
+        end
+        if haskey(st.local_scope, fn_expr)
+            return st.local_scope[fn_expr]
         end
         if isdefined(st.source_mod, fn_expr)
             return getfield(st.source_mod, fn_expr)
@@ -1764,7 +1783,8 @@ function _emit_hugr_subroutine_call!(
             # Compile callee body in its own DFGBuilder
             callee_builder = DFGBuilder(st.mc.alloc, in_types, HUGRType[])
             callee_st = BlockState(
-                st.mc, callee_builder, gf.mod; line = gf.line
+                st.mc, callee_builder, gf.mod;
+                line = gf.line, local_scope = _func_local_scope(gf)
             )
             callee_param_slots = Dict{Int,Int}() # arg_idx -> callee slot id
             for (i, (p, ty)) in enumerate(zip(gf.params, in_types))
@@ -1778,7 +1798,7 @@ function _emit_hugr_subroutine_call!(
                 end
             end
 
-            res_val = _eval_expr!(callee_st, gf.body)
+            res_val = _eval_expr!(callee_st, gf.body; tail_pos = true)
             if callee_st.returned
                 res_val = callee_st.return_val
             end
@@ -1902,10 +1922,11 @@ end
 function _inline_guppy_subroutine!(
             st::BlockState, gf::GuppyFunction, args::Vector{GValue}
         )
-    saved_env = st.env
-    saved_mod = st.source_mod
-    saved_ret = st.returned
-    saved_rval = st.return_val
+    saved_env   = st.env
+    saved_mod   = st.source_mod
+    saved_scope = st.local_scope
+    saved_ret   = st.returned
+    saved_rval  = st.return_val
 
     inner_env = Dict{Symbol,GValue}()
     for (p, a) in zip(gf.params, args)
@@ -1914,16 +1935,18 @@ function _inline_guppy_subroutine!(
 
     st.env = inner_env
     st.source_mod = gf.mod
+    st.local_scope = _func_local_scope(gf)
     st.returned = false
     st.return_val = UNIT_VAL
 
-    res = _eval_expr!(st, gf.body)
+    res = _eval_expr!(st, gf.body; tail_pos = true)
     if st.returned
         res = st.return_val
     end
 
     st.env = saved_env
     st.source_mod = saved_mod
+    st.local_scope = saved_scope
     st.returned = saved_ret
     st.return_val = saved_rval
     return res
@@ -1971,17 +1994,19 @@ function _clone_state_for_block(
     return BlockState(
         st.mc, builder, new_env, new_slot_wire,
         copy(st.slot_name), copy(st.slot_consumed),
-        st.source_mod, st.cur_line, false, UNIT_VAL, true
+        st.source_mod, st.cur_line, false, UNIT_VAL, true, st.local_scope
     )
 end
 
 function _eval_if!(
             st::BlockState, cond_ex, then_ex, else_ex;
-            need_value::Bool = true
+            need_value::Bool = true,
+            tail_pos::Bool   = false
         )
     cond_val = _eval_expr!(st, cond_ex)
     return _eval_if_with_cond!(
-        st, cond_val, then_ex, else_ex; need_value = need_value
+        st, cond_val, then_ex, else_ex;
+        need_value = need_value, tail_pos = tail_pos
     )
 end
 
@@ -2017,8 +2042,9 @@ end
 
 function _eval_if_with_cond!(
             st::BlockState, cond_val::GValue, then_ex, else_ex;
-            need_value::Bool     = true,
-            short_circuit::Symbol = :none
+            need_value::Bool      = true,
+            short_circuit::Symbol = :none,
+            tail_pos::Bool        = false
         )
     # Compile-time static folding when condition is known on the host!
     if cond_val isa HostVal
@@ -2027,9 +2053,9 @@ function _eval_if_with_cond!(
             "`if` condition must be Bool, got $(typeof(cond_val.val))"
         )
         if cond_val.val
-            return _eval_expr!(st, then_ex)
+            return _eval_expr!(st, then_ex; tail_pos = tail_pos)
         elseif else_ex !== nothing
-            return _eval_expr!(st, else_ex)
+            return _eval_expr!(st, else_ex; tail_pos = tail_pos)
         else
             return UNIT_VAL
         end
@@ -2072,7 +2098,7 @@ function _eval_if_with_cond!(
     val_then = if short_circuit == :or
         HostVal(true)
     else
-        _eval_expr!(st_then, then_ex)
+        _eval_expr!(st_then, then_ex; tail_pos = tail_pos)
     end
 
     fb = DFGBuilder(alloc, carry_types, HUGRType[])
@@ -2082,7 +2108,7 @@ function _eval_if_with_cond!(
     elseif else_ex === nothing
         UNIT_VAL
     else
-        _eval_expr!(st_else, else_ex)
+        _eval_expr!(st_else, else_ex; tail_pos = tail_pos)
     end
 
     eff_need_value = if short_circuit == :and
@@ -2099,12 +2125,20 @@ function _eval_if_with_cond!(
     # Handle early `return` inside runtime `if`/`else` branches
     both_returned = st_then.returned && st_else.returned
     if st_then.returned != st_else.returned
-        if else_ex === nothing || short_circuit != :none
+        if !tail_pos || short_circuit != :none
             _err(
                 st,
                 "Early `return` inside a single branch of a runtime `if` " *
-                "without an `else` branch is only supported at statement " *
-                "position inside a block"
+                "is only supported at statement position inside a function body"
+            )
+        end
+        if else_ex === nothing && st_then.returned &&
+                st_then.return_val !== UNIT_VAL
+            _err(
+                st,
+                "Early `return` with a value inside a runtime `if` without " *
+                "an `else` branch requires trailing statements or an `else` " *
+                "branch"
             )
         end
     end
@@ -2113,6 +2147,15 @@ function _eval_if_with_cond!(
     end
     if st_else.returned
         val_else = st_else.return_val
+    end
+    if st_then.returned != st_else.returned && else_ex !== nothing
+        if (val_then === UNIT_VAL) != (val_else === UNIT_VAL)
+            _err(
+                st,
+                "Inconsistent return value across `if`/`else` branches"
+            )
+        end
+        both_returned = true
     end
     if both_returned
         eff_need_value = true
@@ -2672,41 +2715,89 @@ function _always_returns(ex)::Bool
     return false
 end
 
+function _may_return(ex)::Bool
+    ex isa Expr || return false
+    if ex.head == :return
+        return true
+    elseif ex.head == :block
+        return any(_may_return, ex.args)
+    elseif ex.head == :if || ex.head == :elseif
+        return any(_may_return, ex.args[2:end])
+    elseif ex.head == :let
+        return _may_return(ex.args[2])
+    end
+    return false
+end
+
+function _append_tail_to_nonreturning(ex, tail_blk::Expr)
+    _always_returns(ex) && return ex
+    if ex isa Expr && (ex.head == :if || ex.head == :elseif)
+        then_br = _append_tail_to_nonreturning(ex.args[2], tail_blk)
+        else_br = if length(ex.args) >= 3
+            _append_tail_to_nonreturning(ex.args[3], tail_blk)
+        else
+            deepcopy(tail_blk)
+        end
+        return Expr(ex.head, ex.args[1], then_br, else_br)
+    elseif ex isa Expr && ex.head == :block
+        ret_idx = findfirst(_may_return, ex.args)
+        if ret_idx === nothing
+            return Expr(:block, ex.args..., deepcopy(tail_blk))
+        end
+        inner_tail = Expr(
+            :block, ex.args[(ret_idx + 1):end]..., deepcopy(tail_blk)
+        )
+        new_stmt = _append_tail_to_nonreturning(ex.args[ret_idx], inner_tail)
+        return Expr(:block, ex.args[1:(ret_idx - 1)]..., new_stmt)
+    end
+    return Expr(:block, ex, deepcopy(tail_blk))
+end
+
 function _mark_source_moved!(
             st::BlockState, src_ex, reason::String;
-            skip_sym::Union{Symbol,Nothing} = nothing
+            skip_sym::Union{Symbol,Nothing} = nothing,
+            eval_idx = nothing
         )
     if src_ex isa Symbol
         src_ex == skip_sym && return
         gv = get(st.env, src_ex, nothing)
         if gv isa QubitSlot || gv isa DualQubit
             st.env[src_ex] = MovedVar(src_ex, reason)
-        elseif gv isa RegVal && startswith(reason, "unpacked")
-            for i in eachindex(gv.elems)
-                if gv.elems[i] isa QubitSlot || gv.elems[i] isa DualQubit
-                    gv.elems[i] = MovedVar(
-                        Symbol("$(src_ex)[$i]"), reason
-                    )
-                end
-            end
+        elseif (gv isa RegVal || gv isa TupleVal) &&
+                any(e -> e isa QubitSlot || e isa DualQubit, gv.elems)
+            st.env[src_ex] = MovedVar(src_ex, reason)
         end
     elseif src_ex isa Expr && src_ex.head == :ref && length(src_ex.args) == 2
         base_sym = src_ex.args[1]
         base_gv = base_sym isa Symbol ? get(st.env, base_sym, nothing) : nothing
-        if base_gv isa RegVal
-            idx_v = try
-                _eval_expr!(st, src_ex.args[2])
-            catch
-                return
+        if base_gv isa RegVal || base_gv isa TupleVal
+            idx_v = if eval_idx !== nothing
+                eval_idx
+            else
+                try
+                    _eval_expr!(st, src_ex.args[2])
+                catch
+                    return
+                end
             end
-            if idx_v isa HostVal && idx_v.val isa Integer
-                ii = Int(idx_v.val)
-                if 1 <= ii <= length(base_gv.elems) &&
-                        (base_gv.elems[ii] isa QubitSlot ||
-                         base_gv.elems[ii] isa DualQubit)
-                    base_gv.elems[ii] = MovedVar(
-                        Symbol("$(base_sym)[$ii]"), reason
-                    )
+            if idx_v isa HostVal
+                idxs = if idx_v.val isa Integer
+                    Int[Int(idx_v.val)]
+                elseif idx_v.val isa AbstractVector{<:Integer}
+                    Int[Int(x) for x in idx_v.val]
+                elseif idx_v.val isa Colon
+                    collect(1:length(base_gv.elems))
+                else
+                    Int[]
+                end
+                for ii in idxs
+                    if 1 <= ii <= length(base_gv.elems) &&
+                            (base_gv.elems[ii] isa QubitSlot ||
+                             base_gv.elems[ii] isa DualQubit)
+                        base_gv.elems[ii] = MovedVar(
+                            Symbol("$(base_sym)[$ii]"), reason
+                        )
+                    end
                 end
             end
         end
@@ -2714,15 +2805,61 @@ function _mark_source_moved!(
         for a in src_ex.args
             _mark_source_moved!(st, a, reason; skip_sym = skip_sym)
         end
-    elseif src_ex isa Expr && src_ex.head == :call &&
-            src_ex.args[1] == :dual && length(src_ex.args) == 2
-        _mark_source_moved!(st, src_ex.args[2], reason; skip_sym = skip_sym)
+    elseif src_ex isa Expr && src_ex.head == :call && length(src_ex.args) == 2
+        fn = src_ex.args[1]
+        if fn == :dual || fn == :reverse
+            _mark_source_moved!(
+                st, src_ex.args[2], reason; skip_sym = skip_sym
+            )
+        elseif fn == :first || fn == :last
+            base_sym = src_ex.args[2]
+            if base_sym isa Symbol
+                base_gv = get(st.env, base_sym, nothing)
+                if (base_gv isa RegVal || base_gv isa TupleVal) &&
+                        !isempty(base_gv.elems)
+                    ii = fn == :first ? 1 : length(base_gv.elems)
+                    if base_gv.elems[ii] isa QubitSlot ||
+                            base_gv.elems[ii] isa DualQubit
+                        base_gv.elems[ii] = MovedVar(
+                            Symbol("$(base_sym)[$ii]"), reason
+                        )
+                    end
+                end
+            end
+        end
+    end
+end
+
+function _eval_ref_with_idx!(st::BlockState, arr::GValue, idx_v::GValue)::GValue
+    idx_v isa HostVal || _err(st, "Array indexing requires compile-time indices")
+    idx = idx_v.val
+    if arr isa RegVal || arr isa TupleVal
+        if idx isa Integer
+            el = arr.elems[Int(idx)]
+            el isa MovedVar && _own_err(
+                st, "Use of moved qubit `$(el.name)`: $(el.reason)"
+            )
+            return el
+        else
+            sub = arr.elems[idx]
+            for el in sub
+                el isa MovedVar && _own_err(
+                    st, "Use of moved qubit `$(el.name)`: $(el.reason)"
+                )
+            end
+            return RegVal(sub)
+        end
+    elseif arr isa HostVal
+        return HostVal(arr.val[idx])
+    else
+        _err(st, "Cannot index into $(typeof(arr))")
     end
 end
 
 function _assign_var!(
             st::BlockState, lhs, rhs::GValue;
-            rhs_ex = nothing
+            rhs_ex = nothing,
+            eval_idx = nothing
         )
     if lhs isa Symbol
         lhs == :_ && return rhs
@@ -2733,7 +2870,8 @@ function _assign_var!(
             end
             if rhs_ex !== nothing
                 _mark_source_moved!(
-                    st, rhs_ex, "moved to `$lhs`"; skip_sym = lhs
+                    st, rhs_ex, "moved to `$lhs`";
+                    skip_sym = lhs, eval_idx = eval_idx
                 )
             end
         elseif (rhs isa RegVal || rhs isa TupleVal) && rhs_ex !== nothing
@@ -2742,7 +2880,8 @@ function _assign_var!(
                     !(rhs_ex isa Expr && rhs_ex.head == :call &&
                       rhs_ex.args[1] == :qubits)
                 _mark_source_moved!(
-                    st, rhs_ex, "moved into `$lhs`"; skip_sym = lhs
+                    st, rhs_ex, "moved into `$lhs`";
+                    skip_sym = lhs, eval_idx = eval_idx
                 )
             end
         end
@@ -2755,12 +2894,13 @@ function _assign_var!(
                 "Tuple unpacking length mismatch: expected " *
                 "$(length(lhs.args)), got $(length(rhs.elems))"
             )
+            elems_copy = copy(rhs.elems)
             if rhs_ex !== nothing
                 _mark_source_moved!(
-                    st, rhs_ex, "unpacked into $(lhs)"
+                    st, rhs_ex, "unpacked into $(lhs)"; eval_idx = eval_idx
                 )
             end
-            for (a, v) in zip(lhs.args, rhs.elems)
+            for (a, v) in zip(lhs.args, elems_copy)
                 _assign_var!(st, a, v)
             end
             return rhs
@@ -2784,7 +2924,9 @@ function _assign_var!(
         )
         if arr isa RegVal
             if (rhs isa QubitSlot || rhs isa DualQubit) && rhs_ex !== nothing
-                _mark_source_moved!(st, rhs_ex, "moved into `$(lhs)`")
+                _mark_source_moved!(
+                    st, rhs_ex, "moved into `$(lhs)`"; eval_idx = eval_idx
+                )
             end
             arr.elems[Int(idx.val)] = rhs
             return rhs
@@ -2806,7 +2948,9 @@ function _assign_var!(
     end
 end
 
-function _eval_expr!(st::BlockState, ex)::GValue
+function _eval_expr!(
+            st::BlockState, ex; tail_pos::Bool = false
+        )::GValue
     if ex isa LineNumberNode
         st.cur_line[] = ex
         return UNIT_VAL
@@ -2819,6 +2963,8 @@ function _eval_expr!(st::BlockState, ex)::GValue
                 st, "Use of moved qubit `$(v.name)`: $(v.reason)"
             )
             return v
+        elseif haskey(st.local_scope, ex)
+            return HostVal(st.local_scope[ex])
         elseif ex == :π || ex == :pi
             return HostVal(Float64(π))
         elseif isdefined(st.source_mod, ex)
@@ -2835,44 +2981,23 @@ function _eval_expr!(st::BlockState, ex)::GValue
     h = ex.head
     if h == :block
         res::GValue = UNIT_VAL
+        last_real_idx = findlast(s -> !(s isa LineNumberNode), ex.args)
         for (i, stmt) in enumerate(ex.args)
             if stmt isa LineNumberNode
                 st.cur_line[] = stmt
                 continue
             end
-            # Normalize single-branch-returning `if` with trailing statements
-            # into an `if/else` so runtime early returns do not fall through.
+            # Recursively pull trailing statements into all non-returning
+            # leaves of an `if`/`elseif`/`else` tree that may return early.
             if stmt isa Expr && (stmt.head == :if || stmt.head == :elseif) &&
-                    i < length(ex.args)
-                tail_stmts = ex.args[(i + 1):end]
-                has_real_tail = any(s -> !(s isa LineNumberNode), tail_stmts)
-                if has_real_tail
-                    then_ret = _always_returns(stmt.args[2])
-                    has_else = length(stmt.args) >= 3
-                    else_ret = has_else && _always_returns(stmt.args[3])
-                    tail_blk = Expr(:block, tail_stmts...)
-                    if then_ret && !has_else
-                        norm_if = Expr(
-                            :if, stmt.args[1], stmt.args[2], tail_blk
-                        )
-                        return _eval_expr!(st, norm_if)
-                    elseif then_ret && has_else && !else_ret
-                        norm_if = Expr(
-                            :if, stmt.args[1], stmt.args[2],
-                            Expr(:block, stmt.args[3], tail_blk)
-                        )
-                        return _eval_expr!(st, norm_if)
-                    elseif !then_ret && else_ret
-                        norm_if = Expr(
-                            :if, stmt.args[1],
-                            Expr(:block, stmt.args[2], tail_blk),
-                            stmt.args[3]
-                        )
-                        return _eval_expr!(st, norm_if)
-                    end
-                end
+                    last_real_idx !== nothing && i < last_real_idx &&
+                    _may_return(stmt) && !_always_returns(stmt)
+                tail_blk = Expr(:block, ex.args[(i + 1):end]...)
+                norm_if = _append_tail_to_nonreturning(stmt, tail_blk)
+                return _eval_expr!(st, norm_if; tail_pos = tail_pos)
             end
-            res = _eval_expr!(st, stmt)
+            is_last = (last_real_idx !== nothing && i == last_real_idx)
+            res = _eval_expr!(st, stmt; tail_pos = (tail_pos && is_last))
             st.returned && return st.return_val
         end
         return res
@@ -2880,6 +3005,14 @@ function _eval_expr!(st::BlockState, ex)::GValue
     elseif h == :(=)
         lhs = ex.args[1]
         rhs_ex = ex.args[2]
+        if rhs_ex isa Expr && rhs_ex.head == :ref && length(rhs_ex.args) == 2
+            arr = _eval_expr!(st, rhs_ex.args[1])
+            idx_v = _eval_expr!(st, rhs_ex.args[2])
+            rhs_val = _eval_ref_with_idx!(st, arr, idx_v)
+            return _assign_var!(
+                st, lhs, rhs_val; rhs_ex = rhs_ex, eval_idx = idx_v
+            )
+        end
         rhs_val = _eval_expr!(st, rhs_ex)
         return _assign_var!(st, lhs, rhs_val; rhs_ex = rhs_ex)
 
@@ -2931,7 +3064,8 @@ function _eval_expr!(st::BlockState, ex)::GValue
         then_ex = ex.args[2]
         else_ex = length(ex.args) >= 3 ? ex.args[3] : nothing
         return _eval_if!(
-            st, cond_ex, then_ex, else_ex; need_value = (else_ex !== nothing)
+            st, cond_ex, then_ex, else_ex;
+            need_value = (else_ex !== nothing), tail_pos = tail_pos
         )
 
     elseif h == :(&&)
@@ -3059,19 +3193,16 @@ function _eval_expr!(st::BlockState, ex)::GValue
 
     elseif h == :ref
         arr = _eval_expr!(st, ex.args[1])
+        if length(ex.args) == 2
+            idx_v = _eval_expr!(st, ex.args[2])
+            return _eval_ref_with_idx!(st, arr, idx_v)
+        end
         idxs = GValue[_eval_expr!(st, ex.args[i]) for i in 2:length(ex.args)]
         all(i -> i isa HostVal, idxs) ||
             _err(st, "Array indexing requires compile-time indices")
         raw_idxs = [i.val for i in idxs]
         if arr isa RegVal || arr isa TupleVal
-            length(raw_idxs) == 1 ||
-                _err(st, "1D register indexing expects 1 index")
-            idx = raw_idxs[1]
-            if idx isa Integer
-                return arr.elems[Int(idx)]
-            else
-                return RegVal(arr.elems[idx])
-            end
+            _err(st, "1D register indexing expects 1 index")
         elseif arr isa HostVal
             return HostVal(arr.val[raw_idxs...])
         else
@@ -3123,7 +3254,7 @@ function _eval_expr!(st::BlockState, ex)::GValue
             for b in bind_list
                 _eval_expr!(st, b)
             end
-            return _eval_expr!(st, body)
+            return _eval_expr!(st, body; tail_pos = tail_pos)
         finally
             _restore_env_bindings!(st.env, saved)
         end
@@ -3169,7 +3300,10 @@ function compile(
         )
     mc = ModuleCompiler()
     entry_builder = DFGBuilder(mc.alloc, HUGRType[], HUGRType[])
-    st = BlockState(mc, entry_builder, gf.mod; line = gf.line)
+    st = BlockState(
+        mc, entry_builder, gf.mod;
+        line = gf.line, local_scope = _func_local_scope(gf)
+    )
 
     # Bind host arguments to parameters (applying defaults if omitted)
     n_given = length(args)
@@ -3195,7 +3329,7 @@ function compile(
         end
     end
 
-    _eval_expr!(st, gf.body)
+    _eval_expr!(st, gf.body; tail_pos = true)
 
     # Strict linearity check at exit: every allocated qubit MUST be consumed!
     for sid in sort!(collect(keys(st.slot_wire)))

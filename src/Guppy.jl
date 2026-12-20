@@ -11,8 +11,8 @@ simulation — with zero Python dependencies.
 module Guppy
 
 using Base64: base64encode
-using LinearAlgebra: Diagonal, Symmetric, det, dot, eigen, I, kron, norm, qr,
-    svd, tr
+using LinearAlgebra: Diagonal, Symmetric, det, diag, dot, eigen, I, kron, norm,
+    qr, schur, svd, tr
 using Random: AbstractRNG, Random
 
 # 1. HUGR IR, Extension Specs, Serializer & Deserializer

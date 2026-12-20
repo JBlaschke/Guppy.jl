@@ -40,10 +40,9 @@ end
 
 # Exact matrix square root of a 2×2 unitary matrix V ∈ U(2), preserving phase
 function _sqrt_u2(V::Matrix{ComplexF64})::Matrix{ComplexF64}
-    F = eigen(V)
-    vals = sqrt.(ComplexF64.(F.values))
-    W = F.vectors * Diagonal(vals) / F.vectors
-    return Matrix{ComplexF64}(W)
+    F = schur(ComplexF64.(V))
+    vals = sqrt.(ComplexF64.(diag(F.T)))
+    return Matrix{ComplexF64}(F.Z * Diagonal(vals) * F.Z')
 end
 
 # Push ZYZ gates for a 2×2 unitary onto local qubit index `idx`
@@ -296,13 +295,31 @@ function _right_canonicalize_mps(
         end
     end
 
+    svd_tol = 1e-13
+    # Left-to-right thin SVD sweep trims redundant / over-allocated bond dims
+    for k in 1:(n - 1)
+        χL, d, χR = size(canon[k])
+        M = reshape(canon[k], χL * d, χR)
+        F = svd(M)
+        smax = isempty(F.S) ? 0.0 : F.S[1]
+        smax > 0 || throw(ArgumentError("MPS has zero norm"))
+        r = max(1, count(s -> s > svd_tol * smax, F.S))
+        canon[k] = reshape(F.U[:, 1:r], χL, d, r)
+        R = Diagonal(F.S[1:r]) * F.Vt[1:r, :]
+        _, dn, χRn = size(canon[k + 1])
+        Mn = R * reshape(canon[k + 1], χR, dn * χRn)
+        canon[k + 1] = reshape(Mn, r, dn, χRn)
+    end
+
     for k in n:-1:2
         χL, d, χR = size(canon[k])
         M = reshape(canon[k], χL, d * χR)
         F = svd(M)
-        r = size(F.Vt, 1)
-        canon[k] = reshape(F.Vt, r, d, χR)
-        R = F.U * Diagonal(F.S)  # χL × r
+        smax = isempty(F.S) ? 0.0 : F.S[1]
+        smax > 0 || throw(ArgumentError("MPS has zero norm"))
+        r = max(1, count(s -> s > svd_tol * smax, F.S))
+        canon[k] = reshape(F.Vt[1:r, :], r, d, χR)
+        R = F.U[:, 1:r] * Diagonal(F.S[1:r])  # χL × r
         χLp, dp, _ = size(canon[k - 1])
         Mp = reshape(canon[k - 1], χLp * dp, χL) * R
         canon[k - 1] = reshape(Mp, χLp, dp, r)
@@ -405,5 +422,5 @@ function mps_to_hugr(
             discard!(cb, qs)
         end
     end
-    return pkg
+    return helios ? to_helios(pkg) : pkg
 end

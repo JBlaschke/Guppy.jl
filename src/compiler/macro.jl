@@ -91,7 +91,10 @@ macro guppy(ex)
         Core.@__doc__ $fname = $GuppyFunction(
             $(QuoteNode(fname)),
             $GuppyParam[$(param_exprs...)],
-            $qret, $qbody, $__module__, $qline
+            $qret, $qbody, $__module__, $qline,
+            Dict{Symbol,Any}(
+                k => v for (k, v) in Base.@locals() if v isa $GuppyFunction
+            )
         )
     ))
 end
