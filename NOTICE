@@ -1,0 +1,29 @@
+Guppy.jl
+Copyright (c) 2026 Johannes Blaschke
+Licensed under the MIT License (see LICENSE).
+
+Third-Party Notices
+===================
+
+src/hugr/extensions.jl bundles HUGR extension definitions for the following
+Quantinuum tket.* extensions:
+
+  - tket.quantum (0.3.0)
+  - tket.rotation (0.2.0)
+  - tket.measurement (0.1.0)
+  - tket.result (0.2.0)
+  - tket.qsystem.helios (0.6.0)
+  - tket.futures (0.2.0)
+  - tket.global_phase (0.1.0)
+
+Source: Quantinuum/tket2 (https://github.com/Quantinuum/tket2), specifically
+the tket-exts data files under tket/tket-exts/src/tket_exts/data/tket/*.json
+and tket/tket-exts/src/tket_exts/data/tket/qsystem/helios.json, developed by
+the TKET development team at Quantinuum.
+
+License: Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt).
+
+Notice of Modifications (Apache-2.0 Section 4(b)):
+The upstream JSON extension definitions were reformatted into compact
+single-line JSON strings embedded in src/hugr/extensions.jl, with explicit
+default schema keys populated for standalone HUGR envelope serialization.

@@ -1,7 +1,18 @@
-# Official Quantinuum tket.* HUGR extension definitions (bundled for
-# self-contained HUGR envelopes). Core HUGR standard extensions (prelude,
-# arithmetic.*, logic, collections.array) are built into every HUGR consumer
-# (hugr-rs, tket, selene, Nexus) and only need version declarations.
+# Bundled Quantinuum tket.* HUGR extension definitions for self-contained HUGR
+# envelopes.
+#
+# Provenance: Derived from the tket-exts data files in Quantinuum/tket2
+# (https://github.com/Quantinuum/tket2):
+#   tket/tket-exts/src/tket_exts/data/tket/*.json
+#   tket/tket-exts/src/tket_exts/data/tket/qsystem/helios.json
+# Copyright: TKET development team, Quantinuum.
+# License: Apache License, Version 2.0 (see NOTICE and LICENSES/Apache-2.0.txt).
+# Modifications: Reformatted into compact single-line JSON strings with explicit
+# default schema keys populated for standalone HUGR envelope serialization.
+#
+# Core HUGR standard extensions (prelude, arithmetic.*, logic,
+# collections.array) are built into every HUGR consumer (hugr-rs, tket, selene,
+# Nexus) and only need version declarations.
 
 const STD_EXTENSION_VERSIONS = Dict{String,String}(
     "prelude"                => "0.2.2",

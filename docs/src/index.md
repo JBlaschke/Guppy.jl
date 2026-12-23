@@ -1,39 +1,39 @@
 # Guppy.jl
 
-A **pure-Julia implementation of Quantinuum's Guppy** quantum programming
+A pure-Julia implementation of Quantinuum's Guppy quantum programming
 language. `Guppy.jl` compiles native Julia quantum programs (`@guppy`) and
-imperative circuits (`build_hugr`) directly into standard **Quantinuum HUGR
-envelopes** (`HUGRiHJv)@` `S_EXPRESSION_WITH_EXTS` format) — with **zero Python
-runtime dependencies** and only Julia standard libraries (`Base64`,
-`LinearAlgebra`, `Random`).
+imperative circuits (`build_hugr`) directly into standard Quantinuum HUGR
+envelopes (`HUGRiHJv)@` `S_EXPRESSION_WITH_EXTS` format), with no Python runtime
+dependencies and only Julia standard libraries (`Base64`, `LinearAlgebra`,
+`Random`).
 
-Designed for **hybrid quantum–HPC workflows** (VQE, QAOA, MPS state preparation,
-and adaptive mid-circuit measurement circuits) and natural Julia quantum idioms
-inspired by [Sturm.jl](https://github.com/tobiasosborne/Sturm.jl), `Guppy.jl`
-emits HUGR packages readable by **Quantinuum Nexus** (`QNexus.jl`), **Helios**,
-**Selene**, **TKET**, and **`hugr-rs`**.
+It targets hybrid quantum-HPC workflows (VQE, QAOA, MPS state preparation, and
+adaptive mid-circuit measurement circuits) and supports Julia quantum idioms
+inspired by [Sturm.jl](https://github.com/tobiasosborne/Sturm.jl), emitting
+HUGR packages readable by Quantinuum Nexus (`QNexus.jl`), Helios, Selene, TKET,
+and `hugr-rs`.
 
-## Key Features
+## Overview
 
-- **Zero-Python HUGR Compiler**: Emits HUGR S-expression envelopes bundling only
+- Pure-Julia HUGR compiler: emits HUGR S-expression envelopes bundling only
   the referenced `tket.*` extensions (`tket.quantum`, `tket.rotation`,
   `tket.measurement`, `tket.result`, `tket.qsystem.helios`, `tket.futures`,
   `tket.global_phase`).
-- **Compile-Time Linear Ownership Checking**: Rejects cloning/aliasing,
+- Compile-time linear ownership checking: rejects cloning/aliasing,
   use-after-move/measure/discard, leaked qubits, inconsistent `if`/`else`
   branch ownership, and outer-qubit consumption in `while` loops.
-- **Quantum-Classical Control Flow (`CFG`)**: Mid-circuit measurements drive
+- Quantum-classical control flow (`CFG`): mid-circuit measurements drive
   runtime `if`/`elseif`/`else`, `while`, `for`, `&&`, `||`, classical
   `Int64`/`Float64`/`Bool` arithmetic, and `@guppy` subroutines.
-- **Sturm.jl-Inspired Julia Syntax**: `QBool`, reversible XOR
+- Sturm.jl-inspired Julia syntax: `QBool`, reversible XOR
   (`target ⊻= control`, `false ⊻ b`), conjugate-basis views (`dual(q)`,
   `Bool(dual(q))`, `not!(dual(q))`), and short-circuit `cond && op`.
-- **VQE, MPS & Helios Primitives**: Host-parameterized specialization
-  (`compile(f, θ, U_list...)`), multi-qubit `pauli_exp`, exact ZYZ (`unitary1q!`)
+- VQE, MPS, and Helios primitives: host-parameterized specialization
+  (`compile(f, θ, U_list...)`), multi-qubit `pauli_exp`, ZYZ (`unitary1q!`)
   and ≤3-CNOT Cartan/KAK (`unitary2q!`) decompositions, and Helios native gates
   (`phased_x`, `zz_phase`, `zz_max`, `measure_and_reset`).
-- **Built-in Pure-Julia HUGR Simulator**: [`simulate`](@ref) executes compiled
-  HUGR IR directly with dynamic qubit allocation and deallocation.
+- Local HUGR simulator: [`simulate`](@ref) executes compiled HUGR IR directly
+  with dynamic qubit allocation and deallocation.
 
 ## Quick Example
 

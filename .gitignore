@@ -5,5 +5,6 @@ dev/reference/
 .DS_Store
 *.cov
 *.mem
+lcov.info
 docs/build/
 docs/Manifest.toml
