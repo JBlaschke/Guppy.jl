@@ -3,9 +3,7 @@
 A pure-Julia implementation of Quantinuum's Guppy quantum programming
 language. `Guppy.jl` compiles native Julia quantum programs (`@guppy`) and
 imperative circuits (`build_hugr`) directly into standard Quantinuum HUGR
-envelopes (`HUGRiHJv)@` `S_EXPRESSION_WITH_EXTS` format), with no Python runtime
-dependencies and only Julia standard libraries (`Base64`, `LinearAlgebra`,
-`Random`).
+envelopes (`HUGRiHJv)@` `S_EXPRESSION_WITH_EXTS` format).
 
 It targets hybrid quantum-HPC workflows (VQE, QAOA, MPS state preparation, and
 adaptive mid-circuit measurement circuits) and supports Julia quantum idioms
