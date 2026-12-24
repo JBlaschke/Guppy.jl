@@ -9,9 +9,11 @@ Guppy.jl is a pure-Julia implementation of Quantinuum's Guppy quantum
 programming language. It compiles Julia quantum programs (`@guppy`) and
 imperative circuits (`build_hugr`) directly into HUGR envelopes (`HUGRiHJv)@`
 `S_EXPRESSION_WITH_EXTS` format) using only the Julia standard library
-(`Base64`, `LinearAlgebra`, `Random`), with no Python runtime dependencies.
-It includes compile-time linear ownership checking, quantum-classical control
-flow, and a local pure-Julia simulator.
+(`Base64`, `LinearAlgebra`, `Random`). It includes compile-time linear
+ownership checking, quantum-classical control flow, and a local pure-Julia
+simulator. The syntax is inspired by 
+[Strum.jl](https://jblaschke.github.io/Guppy.jl/dev/guides/sturm/), providing
+a natural language for expressing quantum circuits.
 
 ## Installation
 
